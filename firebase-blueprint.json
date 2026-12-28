@@ -1,0 +1,309 @@
+{
+  "entities": {
+    "Profile": {
+      "title": "Profile",
+      "description": "School member profile (admin, teacher, or student).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "full_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "identifiant": { "type": "string", "maxLength": 64 },
+        "role": { "type": "string", "enum": ["admin", "teacher", "student"] },
+        "class_id": { "type": "string", "maxLength": 128 },
+        "track": { "type": "string", "enum": ["ecole", "renforcement"] },
+        "can_add_reinforcement": { "type": "boolean" },
+        "avatar": { "type": "string", "maxLength": 24000 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "full_name", "email", "role", "created_at"]
+    },
+    "AuthCredential": {
+      "title": "AuthCredential",
+      "description": "Database-stored salted password hash for identifier login.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "identifiant": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "role": { "type": "string", "enum": ["admin", "teacher", "student"] },
+        "password_salt": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "password_hash": { "type": "string", "minLength": 32, "maxLength": 128 },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "identifiant", "role", "password_salt", "password_hash", "updated_at"]
+    },
+    "SchoolMeta": {
+      "title": "SchoolMeta",
+      "description": "One-time school initialization sentinel.",
+      "type": "object",
+      "properties": {
+        "admin_uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["admin_uid", "created_at"]
+    },
+    "ClassInfo": {
+      "title": "ClassInfo",
+      "description": "Scientific high school class.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "level": { "type": "number" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "level"]
+    },
+    "TeacherClassAssignment": {
+      "title": "TeacherClassAssignment",
+      "description": "Mapping between a teacher and an assigned class.",
+      "type": "object",
+      "properties": {
+        "teacher_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teacher_id", "class_id", "created_at"]
+    },
+    "Exercise": {
+      "title": "Exercise",
+      "description": "Exercise published by a teacher for a class.",
+      "type": "object",
+      "properties": {
+        "class_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacher_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "instruction": { "type": "string", "minLength": 1, "maxLength": 5000 },
+        "due_at": { "type": "string", "maxLength": 64 },
+        "attachment_url": { "type": "string", "maxLength": 2000 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["class_id", "teacher_id", "title", "instruction", "due_at", "created_at"]
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "Student homework submission.",
+      "type": "object",
+      "properties": {
+        "exercise_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "note": { "type": "string", "maxLength": 5000 },
+        "attachment_url": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["submitted", "graded"] },
+        "grade": { "type": "number" },
+        "feedback": { "type": "string", "maxLength": 3000 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["exercise_id", "student_id", "status", "created_at"]
+    },
+    "VideoItem": {
+      "title": "VideoItem",
+      "description": "Video lesson published by a teacher.",
+      "type": "object",
+      "properties": {
+        "teacher_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "url": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["teacher_id", "title", "url", "created_at"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "School or teacher announcement.",
+      "type": "object",
+      "properties": {
+        "author_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 10000 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["author_id", "title", "body", "created_at"]
+    },
+    "StudentRequest": {
+      "title": "StudentRequest",
+      "description": "Student account proposal awaiting admin approval.",
+      "type": "object",
+      "properties": {
+        "proposed_by": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "full_name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "class_id": { "type": "string", "maxLength": 128 },
+        "track": { "type": "string", "enum": ["ecole", "renforcement"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["proposed_by", "full_name", "class_id", "track", "status", "created_at"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Per-user appearance and preferences.",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "theme": { "type": "string", "enum": ["light", "dark"] },
+        "accent": { "type": "string", "enum": ["green", "blue", "slate"] },
+        "font_scale": { "type": "number" },
+        "email_announcements": { "type": "boolean" },
+        "email_grades": { "type": "boolean" },
+        "signature": { "type": "string", "maxLength": 500 },
+        "announcement_limit": { "type": "number" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_id", "theme", "accent", "font_scale"]
+    },
+    "AppSettings": {
+      "title": "AppSettings",
+      "description": "Global school configuration.",
+      "type": "object",
+      "properties": {
+        "max_note_length": { "type": "number" },
+        "max_announcement_length": { "type": "number" },
+        "contact_email": { "type": "string", "maxLength": 200 },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["max_note_length", "max_announcement_length"]
+    },
+    "GalleryItem": {
+      "title": "GalleryItem",
+      "description": "Public school gallery photo.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 200 },
+        "image_url": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "position": { "type": "number" },
+        "active": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "image_url", "position", "active"]
+    },
+    "ContactChannel": {
+      "title": "ContactChannel",
+      "description": "Public school contact channel.",
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "maxLength": 40 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "value": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "position": { "type": "number" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["kind", "label", "value", "position"]
+    },
+    "ContactRequest": {
+      "title": "ContactRequest",
+      "description": "Public contact message sent to school administration.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "email", "message", "created_at"]
+    },
+    "TrashEntry": {
+      "title": "TrashEntry",
+      "description": "Soft-deleted item archived in trash.",
+      "type": "object",
+      "properties": {
+        "table_name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "row_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "payload": { "type": "object" },
+        "deleted_by": { "type": "string", "maxLength": 128 },
+        "deleted_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["table_name", "row_id", "payload", "deleted_at"]
+    },
+    "StaffMessage": {
+      "title": "StaffMessage",
+      "description": "Staff messenger message.",
+      "type": "object",
+      "properties": {
+        "from": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "to": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["text", "file", "voice"] },
+        "text": { "type": "string", "maxLength": 4000 },
+        "path": { "type": "string", "maxLength": 2000 },
+        "fileName": { "type": "string", "maxLength": 255 },
+        "duration": { "type": "number" },
+        "at": { "type": "number" }
+      },
+      "required": ["from", "name", "to", "kind", "at"]
+    }
+  },
+  "firestore": {
+    "/profiles/{userId}": {
+      "schema": { "$ref": "#/entities/Profile" },
+      "description": "School user profiles."
+    },
+    "/auth_credentials/{userId}": {
+      "schema": { "$ref": "#/entities/AuthCredential" },
+      "description": "Database-stored password hashes per identifier."
+    },
+    "/school_meta/{docId}": {
+      "schema": { "$ref": "#/entities/SchoolMeta" },
+      "description": "School bootstrap lock."
+    },
+    "/classes/{classId}": {
+      "schema": { "$ref": "#/entities/ClassInfo" },
+      "description": "High school classes."
+    },
+    "/teacher_class_assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/TeacherClassAssignment" },
+      "description": "Teacher-to-class assignments."
+    },
+    "/exercises/{exerciseId}": {
+      "schema": { "$ref": "#/entities/Exercise" },
+      "description": "Exercises created by teachers."
+    },
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Student exercise submissions."
+    },
+    "/videos/{videoId}": {
+      "schema": { "$ref": "#/entities/VideoItem" },
+      "description": "Video lessons."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "School announcements."
+    },
+    "/student_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/StudentRequest" },
+      "description": "Pending student proposals."
+    },
+    "/user_settings/{userId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Per-user settings."
+    },
+    "/app_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppSettings" },
+      "description": "Global application settings."
+    },
+    "/gallery_items/{itemId}": {
+      "schema": { "$ref": "#/entities/GalleryItem" },
+      "description": "Public gallery photos."
+    },
+    "/contact_channels/{channelId}": {
+      "schema": { "$ref": "#/entities/ContactChannel" },
+      "description": "Public contact channels."
+    },
+    "/contact_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/ContactRequest" },
+      "description": "Visitor contact requests."
+    },
+    "/trash/{trashId}": {
+      "schema": { "$ref": "#/entities/TrashEntry" },
+      "description": "Deleted items archive."
+    },
+    "/staff_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/StaffMessage" },
+      "description": "Staff-only messaging."
+    }
+  }
+}
