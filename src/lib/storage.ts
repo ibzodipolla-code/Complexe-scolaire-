@@ -2,6 +2,9 @@ import { addDoc, collection, deleteDoc, doc, getDoc, serverTimestamp } from 'fir
 import { deleteObject, getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { db, storage } from '@/lib/firebase';
 import { blobToDataUrl, compressChatImageToWebp } from '@/lib/imageWebp';
+import { isSafeDataMediaUrl, isSafeHttpUrl, isSafeMediaUrl, sanitizeDownloadName } from './urlSafety';
+
+export { isSafeDataMediaUrl, isSafeHttpUrl, isSafeMediaUrl, sanitizeDownloadName };
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
 const MAX_FIRESTORE_DOC_BYTES = 550 * 1024;
@@ -148,17 +151,20 @@ export async function uploadStaffAttachment(
   }
 }
 
+
 export async function createSchoolFileUrl(path: string): Promise<string | null> {
   if (!path) return null;
-  if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('data:')) return path;
+  if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('data:')) {
+    return isSafeMediaUrl(path) ? path : null;
+  }
   if (path.startsWith(MEDIA_PREFIX)) {
     const cached = mediaCache.get(path);
-    if (cached) return cached;
+    if (cached) return isSafeMediaUrl(cached) ? cached : null;
     try {
       const snap = await getDoc(doc(db, 'school_media', path.slice(MEDIA_PREFIX.length)));
       if (!snap.exists()) return null;
       const dataUrl = snap.data().data_url;
-      if (typeof dataUrl !== 'string' || !dataUrl) return null;
+      if (typeof dataUrl !== 'string' || !dataUrl || !isSafeMediaUrl(dataUrl)) return null;
       mediaCache.set(path, dataUrl);
       return dataUrl;
     } catch {
@@ -166,7 +172,8 @@ export async function createSchoolFileUrl(path: string): Promise<string | null> 
     }
   }
   try {
-    return await getDownloadURL(ref(storage, path));
+    const downloadUrl = await getDownloadURL(ref(storage, path));
+    return isSafeMediaUrl(downloadUrl) ? downloadUrl : null;
   } catch {
     return null;
   }

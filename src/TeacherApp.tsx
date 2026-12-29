@@ -10,7 +10,7 @@ import { AttachmentPreview } from '@/components/AttachmentPreview';
 import { Badge, ConfirmDialog, EmptyState, Field, FilterTabs, KpiStrip, MetaLine, Modal, PageHeader, SearchBar } from '@/components/ui';
 import { analyzeSubmissionText, computeCohortMatches, type CohortMatch, type DetectionReport } from '@/lib/aiDetector';
 import { db, FIRESTORE_EPOCH, handleFirestoreError, OperationType, timestampToIso } from '@/lib/firebase';
-import { createSchoolFileUrl, removeSchoolFile, uploadSchoolFile, type SchoolFileCategory } from '@/lib/storage';
+import { createSchoolFileUrl, isSafeMediaUrl, removeSchoolFile, sanitizeDownloadName, uploadSchoolFile, type SchoolFileCategory } from '@/lib/storage';
 import { fetchProfilesOfStudents, fetchTeacherAssignments } from '@/lib/school';
 import { extractTextFromStoredAttachment } from '@/lib/submissionText';
 import {
@@ -254,11 +254,11 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
 
   const openFile = async (path: string, fileName?: string): Promise<void> => {
     const url = await createSchoolFileUrl(path);
-    if (!url) return;
+    if (!url || !isSafeMediaUrl(url)) return;
     const link = document.createElement('a');
     link.href = url;
     if (url.startsWith('data:')) {
-      link.download = fileName ?? 'document';
+      link.download = sanitizeDownloadName(fileName, 'document');
     } else {
       link.target = '_blank';
       link.rel = 'noopener noreferrer';

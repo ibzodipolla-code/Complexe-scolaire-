@@ -8,6 +8,7 @@ import UserAvatar from '@/components/UserAvatar';
 import { Badge, ConfirmDialog, EmptyState, Field, FilterTabs, KpiStrip, MetaLine, Modal, PageHeader, SearchBar } from '@/components/ui';
 import { db, FIRESTORE_EPOCH, handleFirestoreError, OperationType, timestampToIso } from '@/lib/firebase';
 import { createSchoolAccountInDb, generateUniquePassword, isIdentifierTaken, setAccountPassword } from '@/lib/auth';
+import { isSafeHttpUrl, isSafeMediaUrl } from '@/lib/storage';
 import {
   createClassInDb,
   createSubjectInDb,
@@ -621,9 +622,9 @@ function GalleryAdmin() {
     setBusy(true);
     setError(null);
     void (async () => {
-      if (!imageUrl.trim().startsWith('http')) {
+      if (!isSafeHttpUrl(imageUrl)) {
         setBusy(false);
-        setError('L’adresse de l’image doit être une URL complète (https://…).');
+        setError('L’adresse de l’image doit être une URL complète valide (https://…).');
         return;
       }
       const pos = Number(position);
@@ -695,7 +696,13 @@ function GalleryAdmin() {
             <tbody>
               {items.map((item) => (
                 <tr key={item.id}>
-                  <td><img className="gallery-thumb" src={item.image_url} alt={item.title || 'Aperçu'} loading="lazy" referrerPolicy="no-referrer" /></td>
+                  <td>
+                    {isSafeMediaUrl(item.image_url) ? (
+                      <img className="gallery-thumb" src={item.image_url} alt={item.title || 'Aperçu'} loading="lazy" referrerPolicy="no-referrer" />
+                    ) : (
+                      <span className="muted">URL invalide</span>
+                    )}
+                  </td>
                   <td><strong>{item.title || '—'}</strong></td>
                   <td><span className="mono-id">{item.position}</span></td>
                   <td>{item.active ? <Badge tone="green">Visible</Badge> : <Badge tone="gray">Masquée</Badge>}</td>
@@ -730,7 +737,7 @@ function GalleryAdmin() {
           <Field label="Position">
             <input inputMode="numeric" value={position} onChange={(event) => setPosition(event.target.value)} placeholder="0" />
           </Field>
-          {imageUrl.trim().startsWith('http') && (
+          {isSafeHttpUrl(imageUrl) && (
             <figure className="gallery-preview-figure">
               <img src={imageUrl.trim()} alt="Aperçu" referrerPolicy="no-referrer" />
             </figure>

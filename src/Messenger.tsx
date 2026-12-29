@@ -4,7 +4,7 @@ import { Download, FileText, MessagesSquare, Mic, Paperclip, Pause, Play, Send, 
 import UserAvatar from '@/components/UserAvatar';
 import { ConfirmDialog } from '@/components/ui';
 import { blobToDataUrl, compressChatImageToWebp } from '@/lib/imageWebp';
-import { createSchoolFileUrl, uploadStaffAttachment } from '@/lib/storage';
+import { createSchoolFileUrl, isSafeMediaUrl, sanitizeDownloadName, uploadStaffAttachment } from '@/lib/storage';
 import { handleFirestoreError, OperationType } from '@/lib/firebase';
 import {
   GENERAL,
@@ -61,6 +61,7 @@ export default function Messenger({
   const [previewImage, setPreviewImage] = useState<{ src: string; name: string } | null>(null);
   const [messageToDelete, setMessageToDelete] = useState<ChatMessage | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
 
   const activeRef = useRef(active);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -199,6 +200,7 @@ export default function Messenger({
   /* ---------- Envoi & suppression ---------- */
 
   const push = (msg: ChatMessage): void => {
+    setSendError(null);
     pendingIdsRef.current.add(msg.id);
     setMessages((current) => (current.some((item) => item.id === msg.id) ? current : [...current, msg]));
     void sendStaffMessage(msg)
@@ -217,6 +219,7 @@ export default function Messenger({
       .catch(() => {
         pendingIdsRef.current.delete(msg.id);
         setMessages((current) => current.filter((item) => item.id !== msg.id));
+        setSendError('Le message n’a pas pu être envoyé. Vérifiez votre connexion.');
       });
   };
 
@@ -360,10 +363,16 @@ export default function Messenger({
           onRequestDelete={setMessageToDelete}
         />
 
+        {sendError && (
+          <div className="msgr-typing" role="alert">
+            <span>{sendError}</span>
+            <button type="button" className="msgr-typing-action" onClick={() => setSendError(null)}>Fermer</button>
+          </div>
+        )}
         <Composer profile={profile} target={active} onSend={push} />
       </section>
 
-      {previewImage && (
+      {previewImage && isSafeMediaUrl(previewImage.src) && (
         <div
           className="media-lightbox"
           role="dialog"
@@ -377,7 +386,7 @@ export default function Messenger({
               <a
                 className="icon-btn media-lightbox-btn"
                 href={previewImage.src}
-                download={previewImage.name}
+                download={sanitizeDownloadName(previewImage.name, 'image')}
                 aria-label="Télécharger"
               >
                 <Download size={18} />
@@ -534,7 +543,7 @@ function BubbleRow({
 
 function useResolvedMediaUrl(path?: string): string | null {
   const direct = path && (path.startsWith('data:') || path.startsWith('http://') || path.startsWith('https://'))
-    ? path
+    ? (isSafeMediaUrl(path) ? path : null)
     : null;
   const [resolved, setResolved] = useState<string | null>(direct);
 
@@ -543,13 +552,13 @@ function useResolvedMediaUrl(path?: string): string | null {
       setResolved(direct);
       return;
     }
-    if (!path) {
+    if (!path || path.startsWith('data:') || path.startsWith('http://') || path.startsWith('https://') || path.startsWith('javascript:')) {
       setResolved(null);
       return;
     }
     let alive = true;
     void createSchoolFileUrl(path).then((url) => {
-      if (alive) setResolved(url);
+      if (alive) setResolved(url && isSafeMediaUrl(url) ? url : null);
     });
     return () => {
       alive = false;
@@ -600,10 +609,10 @@ function FileBubble({
   const open = async (): Promise<void> => {
     if (!msg.path) return;
     const resolved = url ?? (await createSchoolFileUrl(msg.path));
-    if (!resolved) return;
+    if (!resolved || !isSafeMediaUrl(resolved)) return;
     const link = document.createElement('a');
     link.href = resolved;
-    link.download = msg.fileName ?? 'fichier';
+    link.download = sanitizeDownloadName(msg.fileName, 'fichier');
     if (!resolved.startsWith('data:')) {
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
@@ -795,7 +804,15 @@ function Composer({
 
   useEffect(() => {
     return () => {
+      cancelledRef.current = true;
       if (timerRef.current) window.clearInterval(timerRef.current);
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        try {
+          recorderRef.current.stop();
+        } catch {
+          /* ignore */
+        }
+      }
       streamRef.current?.getTracks().forEach((track) => track.stop());
     };
   }, []);
@@ -1083,6 +1100,7 @@ function Composer({
             <textarea
               ref={textareaRef}
               rows={1}
+              maxLength={4000}
               value={text}
               placeholder="Message…"
               aria-label="Votre message"

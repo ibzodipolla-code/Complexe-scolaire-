@@ -1,5 +1,13 @@
 const MAX_INPUT_BYTES = 15 * 1024 * 1024;
 const MAX_WEBP_DATA_URL_LENGTH = 23_000;
+const SAFE_RASTER_IMAGE_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+  'image/bmp',
+]);
 
 function loadImageElement(file: File): Promise<{ image: CanvasImageSource; width: number; height: number; cleanup: () => void }> {
   return new Promise((resolve, reject) => {
@@ -22,8 +30,8 @@ function loadImageElement(file: File): Promise<{ image: CanvasImageSource; width
 }
 
 export async function compressImageToWebp(file: File): Promise<{ dataUrl: string; byteLength: number }> {
-  if (!file.type.startsWith('image/')) {
-    throw new Error('Veuillez choisir un fichier image.');
+  if (!SAFE_RASTER_IMAGE_TYPES.has(file.type)) {
+    throw new Error('Format image non autorisé (PNG, JPEG, WebP, GIF).');
   }
   if (file.size > MAX_INPUT_BYTES) {
     throw new Error('L’image dépasse 15 Mo.');
@@ -103,8 +111,8 @@ export async function compressImageToWebp(file: File): Promise<{ dataUrl: string
 }
 
 export async function compressChatImageToWebp(file: File): Promise<{ dataUrl: string; mimeType: string; byteLength: number }> {
-  if (!file.type.startsWith('image/')) {
-    throw new Error('Veuillez choisir une image.');
+  if (!SAFE_RASTER_IMAGE_TYPES.has(file.type)) {
+    throw new Error('Format image non autorisé (PNG, JPEG, WebP, GIF).');
   }
   if (file.size > MAX_INPUT_BYTES) {
     throw new Error('L’image dépasse 15 Mo.');

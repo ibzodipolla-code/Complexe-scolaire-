@@ -71,7 +71,20 @@ export function SettingsProvider({ profileId, children }: { profileId: string; c
           setApp(globalSnap.data() as AppSettings);
         }
         if (ownSnap.exists()) {
-          setUser(ownSnap.data() as UserSettings);
+          const raw = ownSnap.data() as Record<string, unknown>;
+          const theme: ThemeChoice = raw.theme === 'dark' ? 'dark' : 'light';
+          const accent: AccentChoice = raw.accent === 'blue' || raw.accent === 'slate' ? raw.accent : 'green';
+          const scaleNum = Number(raw.font_scale);
+          const fontScale = Number.isFinite(scaleNum) ? Math.min(130, Math.max(80, scaleNum)) : 100;
+          setUser({
+            theme,
+            accent,
+            font_scale: fontScale,
+            email_announcements: raw.email_announcements !== false,
+            email_grades: raw.email_grades !== false,
+            signature: typeof raw.signature === 'string' ? raw.signature : null,
+            announcement_limit: typeof raw.announcement_limit === 'number' ? raw.announcement_limit : null,
+          });
         } else {
           const initial = { user_id: profileId, ...DEFAULT_USER, updated_at: serverTimestamp() };
           await setDoc(doc(db, 'user_settings', profileId), initial);

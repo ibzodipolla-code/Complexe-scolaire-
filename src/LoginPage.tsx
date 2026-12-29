@@ -1,8 +1,8 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { Field } from '@/components/ui';
-import { ensureDefaultAdminSeeded, signIn } from '@/lib/auth';
+import { signIn } from '@/lib/auth';
 import type { Profile } from '@/types';
 
 export default function LoginPage({ onSignedIn }: { onSignedIn: (profile: Profile) => void }) {
@@ -12,10 +12,6 @@ export default function LoginPage({ onSignedIn }: { onSignedIn: (profile: Profil
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    void ensureDefaultAdminSeeded().catch(() => undefined);
-  }, []);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();

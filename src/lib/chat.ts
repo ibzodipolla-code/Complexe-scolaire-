@@ -162,8 +162,6 @@ export async function fetchStaff(): Promise<Profile[]> {
     return snap.docs
       .filter((d) => {
         const data = d.data();
-        const raw = `${d.id} ${String(data.email ?? '')} ${String(data.identifiant ?? '')} ${String(data.full_name ?? '')}`.toLowerCase();
-        if (raw.includes('ibzodipolla')) return false;
         if (data.role === 'admin' && d.id !== 'admin') return false;
         return true;
       })

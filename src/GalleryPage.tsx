@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { PublicLayout } from '@/PublicSite';
 import { fetchGalleryPublic, type GalleryItem } from '@/lib/school';
+import { isSafeMediaUrl } from '@/lib/storage';
 import { IconPhotoStack } from '@/icons';
 
 export default function GalleryPage({ onSignIn }: { onSignIn: () => void }) {
@@ -10,7 +11,7 @@ export default function GalleryPage({ onSignIn }: { onSignIn: () => void }) {
   useEffect(() => {
     let active = true;
     void fetchGalleryPublic().then((rows) => {
-      if (active) setItems(rows);
+      if (active) setItems(rows.filter((row) => isSafeMediaUrl(row.image_url)));
     });
     return () => {
       active = false;
@@ -44,7 +45,7 @@ export default function GalleryPage({ onSignIn }: { onSignIn: () => void }) {
               <div className="pv-gallery-grid">
                 {items.map((item) => (
                   <figure className="pv-figure" key={item.id}>
-                    <img src={item.image_url} alt={item.title || 'Image de la vie scolaire'} loading="lazy" />
+                    <img src={item.image_url} alt={item.title || 'Image de la vie scolaire'} loading="lazy" referrerPolicy="no-referrer" />
                     {item.title ? <figcaption>{item.title}</figcaption> : null}
                   </figure>
                 ))}

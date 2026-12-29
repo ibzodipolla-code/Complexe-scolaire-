@@ -26,12 +26,5 @@
     "noUnusedParameters": false,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src"],
-  "exclude": [
-    "src/app",
-    "src/components/ui",
-    "src/hooks",
-    "src/lib/db.ts",
-    "src/lib/utils.ts"
-  ]
+  "include": ["src"]
 }

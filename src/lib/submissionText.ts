@@ -1,6 +1,7 @@
-import { createSchoolFileUrl } from '@/lib/storage';
+import { createSchoolFileUrl, isSafeMediaUrl } from '@/lib/storage';
 
 const MAX_EXTRACT_BYTES = 8 * 1024 * 1024;
+const MAX_INFLATED_BYTES = 4 * 1024 * 1024;
 const TEXT_EXT_RE = /\.(txt|md|csv|tex|py|js|ts|json|html|css|rtf)$/i;
 
 function decodeXmlEntities(xml: string): string {
@@ -10,7 +11,10 @@ function decodeXmlEntities(xml: string): string {
     .replace(/&amp;/g, '&')
     .replace(/&quot;/g, '"')
     .replace(/&#39;|&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, num) => String.fromCharCode(Number(num)));
+    .replace(/&#(\d+);/g, (_, num) => {
+      const code = Number(num);
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    });
 }
 
 async function inflateRawBytes(bytes: Uint8Array): Promise<Uint8Array | null> {
@@ -19,9 +23,28 @@ async function inflateRawBytes(bytes: Uint8Array): Promise<Uint8Array | null> {
     const ds = new DecompressionStream('deflate-raw');
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
-    const stream = new Blob([copy.buffer]).stream().pipeThrough(ds);
-    const ab = await new Response(stream).arrayBuffer();
-    return new Uint8Array(ab);
+    const reader = new Blob([copy.buffer]).stream().pipeThrough(ds).getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > MAX_INFLATED_BYTES) {
+          await reader.cancel().catch(() => undefined);
+          return null;
+        }
+        chunks.push(value);
+      }
+    }
+    const out = new Uint8Array(total);
+    let pos = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, pos);
+      pos += chunk.byteLength;
+    }
+    return out;
   } catch {
     return null;
   }
@@ -119,10 +142,17 @@ export async function extractTextFromFile(file: File): Promise<{ text: string | 
 export async function extractTextFromStoredAttachment(path: string): Promise<{ text: string | null; reason?: string }> {
   try {
     const url = await createSchoolFileUrl(path);
-    if (!url) return { text: null, reason: 'Fichier joint inaccessible.' };
+    if (!url || !isSafeMediaUrl(url)) return { text: null, reason: 'Fichier joint inaccessible.' };
     const response = await fetch(url);
     if (!response.ok) return { text: null, reason: 'Téléchargement du fichier impossible.' };
+    const contentLength = Number(response.headers.get('content-length') ?? 0);
+    if (contentLength > MAX_EXTRACT_BYTES) {
+      return { text: null, reason: 'Fichier trop volumineux (8 Mo max).' };
+    }
     const blob = await response.blob();
+    if (blob.size > MAX_EXTRACT_BYTES) {
+      return { text: null, reason: 'Fichier trop volumineux (8 Mo max).' };
+    }
     const cleanName = path.split('/').pop()?.split('?')[0] ?? 'document';
     const file = new File([blob], cleanName, { type: blob.type });
     return await extractTextFromFile(file);

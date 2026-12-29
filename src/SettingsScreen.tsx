@@ -307,6 +307,7 @@ function AccountTab({ profile }: { profile: Profile }) {
         <label className="field">
           <span className="field-label"><span>Nom complet</span></span>
           <input
+            maxLength={120}
             value={fullName}
             onChange={(event) => setFullName(event.target.value)}
             placeholder="Prénom et nom"
@@ -509,6 +510,13 @@ function SchoolTab() {
   const [ann, setAnn] = useState<string>(app?.max_announcement_length?.toString() ?? '');
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!app) return;
+    setContactEmail(app.contact_email ?? '');
+    setNote(String(app.max_note_length));
+    setAnn(String(app.max_announcement_length));
+  }, [app]);
 
   const submit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();

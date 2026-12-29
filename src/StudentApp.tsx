@@ -6,7 +6,7 @@ import AppShell, { type NavEntry } from '@/AppShell';
 import { AttachmentPreview } from '@/components/AttachmentPreview';
 import { Badge, EmptyState, FilterTabs, KpiStrip, MetaLine, Modal, PageHeader, SearchBar } from '@/components/ui';
 import { db, FIRESTORE_EPOCH, handleFirestoreError, OperationType, timestampToIso } from '@/lib/firebase';
-import { createSchoolFileUrl, removeSchoolFile, uploadSchoolFile } from '@/lib/storage';
+import { createSchoolFileUrl, isSafeMediaUrl, removeSchoolFile, sanitizeDownloadName, uploadSchoolFile } from '@/lib/storage';
 import { useSettings } from '@/lib/settings';
 import {
   formatDate,
@@ -673,11 +673,11 @@ function ExercisesScreen({
 
 async function openSchoolFile(path: string, fileName?: string): Promise<void> {
   const url = await createSchoolFileUrl(path);
-  if (!url) return;
+  if (!url || !isSafeMediaUrl(url)) return;
   const link = document.createElement('a');
   link.href = url;
   if (url.startsWith('data:')) {
-    link.download = fileName ?? 'document';
+    link.download = sanitizeDownloadName(fileName, 'document');
   } else {
     link.target = '_blank';
     link.rel = 'noopener noreferrer';

@@ -14,30 +14,21 @@ dist-ssr
 build
 *.local
 
-# Fichiers d'atelier / journalisation — propres à l'environnement de dev local
+# Journaux et outils de développement / test
 logs
 *.log
-dev.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
-skills
-tool-results/
-temp-video/
-upload/
-download/
-.bolt/
-
-# Base sqlite locale (l'app utilise Supabase)
-db/
-
-# Configuration de la passerelle de prévisualisation locale (sandbox)
-Caddyfile
-
-# État de déploiement local Supabase
-supabase/functions-deploy-state.json
+coverage/
+.playwright-cli/
+.aistudio/
+.firebase/
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
 
 # Éditeur / OS
 .vscode/*

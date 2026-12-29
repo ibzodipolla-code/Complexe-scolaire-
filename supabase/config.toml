@@ -1,4 +1,0 @@
-project_id = "csse-sada-school"
-
-[functions.create-school-account]
-verify_jwt = true

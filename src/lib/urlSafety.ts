@@ -1,0 +1,34 @@
+const SAFE_DATA_MEDIA_RE =
+  /^data:(?:image\/(?:webp|jpeg|png|gif)|audio\/(?:webm|mp4|mpeg|ogg)|video\/(?:mp4|webm|ogg|quicktime)|application\/pdf|application\/msword|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document);base64,[A-Za-z0-9+/=]+$/i;
+
+export function isSafeHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function isSafeDataMediaUrl(value: string): boolean {
+  return SAFE_DATA_MEDIA_RE.test(value.trim());
+}
+
+export function isSafeMediaUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/')) return !trimmed.startsWith('//');
+  if (trimmed.startsWith('data:')) return isSafeDataMediaUrl(trimmed);
+  return isSafeHttpUrl(trimmed);
+}
+
+export function sanitizeDownloadName(name: string | undefined, fallback = 'document'): string {
+  const withoutControls = Array.from(name ?? '')
+    .filter((ch) => {
+      const code = ch.charCodeAt(0);
+      return code >= 32 && code !== 127;
+    })
+    .join('');
+  const cleaned = withoutControls.replace(/[\\/:*?"<>|]/g, '_').trim().slice(0, 120);
+  return cleaned || fallback;
+}

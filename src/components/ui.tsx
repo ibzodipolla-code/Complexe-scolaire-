@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { Search, X } from 'lucide-react';
 
 export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
@@ -126,6 +126,14 @@ export function Modal({
   children: ReactNode;
   wide?: boolean;
 }) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
   return (
     <div className="backdrop" role="presentation" onMouseDown={onClose}>
       <div
@@ -180,9 +188,18 @@ export function ConfirmDialog({
   onConfirm: () => void;
   onClose: () => void;
 }) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape' && !busy) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, busy, onClose]);
+
   if (!open) return null;
   return (
-    <div className="backdrop" role="presentation" onMouseDown={onClose}>
+    <div className="backdrop" role="presentation" onMouseDown={() => { if (!busy) onClose(); }}>
       <div
         className="modal confirm-modal"
         role="alertdialog"
@@ -195,7 +212,7 @@ export function ConfirmDialog({
         </div>
         <p className="modal-sub">{message}</p>
         <div className="modal-actions">
-          <button className="btn" type="button" onClick={onClose}>{cancelLabel}</button>
+          <button className="btn" type="button" disabled={busy} onClick={onClose}>{cancelLabel}</button>
           <button
             className={danger ? 'btn btn-danger' : 'btn btn-primary'}
             type="button"

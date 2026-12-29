@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Download, ExternalLink, FileText, X } from 'lucide-react';
-import { createSchoolFileUrl } from '@/lib/storage';
+import { createSchoolFileUrl, isSafeMediaUrl, sanitizeDownloadName } from '@/lib/storage';
 
 export function AttachmentPreview({
   path,
@@ -11,24 +11,29 @@ export function AttachmentPreview({
   label?: string;
   compact?: boolean;
 }) {
-  const [url, setUrl] = useState<string | null>(() =>
-    path.startsWith('http://') || path.startsWith('https://') || path.startsWith('data:') ? path : null,
-  );
+  const safeDirect = isSafeMediaUrl(path) && (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('data:'))
+    ? path
+    : null;
+  const [url, setUrl] = useState<string | null>(safeDirect);
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
-    if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('data:')) {
-      setUrl(path);
+    if (safeDirect) {
+      setUrl(safeDirect);
+      return;
+    }
+    if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('data:') || path.startsWith('javascript:')) {
+      setUrl(null);
       return;
     }
     void createSchoolFileUrl(path).then((resolved) => {
-      if (active) setUrl(resolved);
+      if (active) setUrl(resolved && isSafeMediaUrl(resolved) ? resolved : null);
     });
     return () => {
       active = false;
     };
-  }, [path]);
+  }, [path, safeDirect]);
 
   useEffect(() => {
     if (!open) return;
@@ -41,9 +46,11 @@ export function AttachmentPreview({
 
   const isImage = Boolean(
     url &&
-      (url.startsWith('data:image/') ||
-        /\.(png|jpe?g|webp|gif)(\?|#|$)/i.test(path) ||
-        /\.(png|jpe?g|webp|gif)(\?|#|$)/i.test(url)),
+      (url.startsWith('data:image/webp;') ||
+        url.startsWith('data:image/png;') ||
+        url.startsWith('data:image/jpeg;') ||
+        url.startsWith('data:image/gif;') ||
+        (!url.startsWith('data:') && (/\.(png|jpe?g|webp|gif)(\?|#|$)/i.test(path) || /\.(png|jpe?g|webp|gif)(\?|#|$)/i.test(url)))),
   );
 
   if (isImage && url) {
@@ -90,11 +97,11 @@ export function AttachmentPreview({
       className="file-chip"
       type="button"
       onClick={() => {
-        if (!url) return;
+        if (!url || !isSafeMediaUrl(url)) return;
         const link = document.createElement('a');
         link.href = url;
         if (isDataDoc) {
-          link.download = label;
+          link.download = sanitizeDownloadName(label);
         } else {
           link.target = '_blank';
           link.rel = 'noopener noreferrer';

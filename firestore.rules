@@ -26,6 +26,36 @@ service cloud.firestore {
       return val == null || (val is string && val.size() <= maxLen);
     }
 
+    function isSafeHttpUrl(val, maxLen) {
+      return val is string && val.size() >= 8 && val.size() <= maxLen && val.matches('^https?://[^\\s]+$');
+    }
+
+    function isSafeAttachmentRef(val, maxLen) {
+      return val == null || (
+        val is string && val.size() <= maxLen && (
+          val.matches('^https?://[^\\s]+$')
+          || val.matches('^media:[a-zA-Z0-9_\\-]+$')
+          || val.matches('^(exercises|submissions|videos|courses|practice_exercises|evaluations|staff)/[a-zA-Z0-9_.\\-/]+$')
+        )
+      );
+    }
+
+    function isSafeStaffMessagePath(val) {
+      return val == null || (
+        val is string && val.size() <= 850000 && (
+          val.matches('^https?://[^\\s]+$')
+          || val.matches('^media:[a-zA-Z0-9_\\-]+$')
+          || val.matches('^staff/[a-zA-Z0-9_.\\-/]+$')
+          || val.matches('^data:image/(webp|jpeg|png|gif);base64,[A-Za-z0-9+/=]+$')
+          || val.matches('^data:audio/(webm|mp4|mpeg|ogg);base64,[A-Za-z0-9+/=]+$')
+          || val.matches('^data:video/(mp4|webm|ogg|quicktime);base64,[A-Za-z0-9+/=]+$')
+          || val.matches('^data:application/pdf;base64,[A-Za-z0-9+/=]+$')
+          || val.matches('^data:application/msword;base64,[A-Za-z0-9+/=]+$')
+          || val.matches('^data:application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document;base64,[A-Za-z0-9+/=]+$')
+        )
+      );
+    }
+
     // ---------- Validation Helpers ----------
 
     function isValidCredential(data) {
@@ -102,7 +132,7 @@ service cloud.firestore {
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && data.instruction is string && data.instruction.size() >= 1 && data.instruction.size() <= 5000
         && data.due_at is string && data.due_at.size() >= 1 && data.due_at.size() <= 64
-        && (!('attachment_url' in data) || isOptionalString(data.attachment_url, 2000))
+        && (!('attachment_url' in data) || isSafeAttachmentRef(data.attachment_url, 2000))
         && data.created_at is timestamp;
     }
 
@@ -117,7 +147,7 @@ service cloud.firestore {
         && (!('subject' in data) || isOptionalString(data.subject, 80))
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && (!('description' in data) || isOptionalString(data.description, 5000))
-        && (!('attachment_url' in data) || isOptionalString(data.attachment_url, 2000))
+        && (!('attachment_url' in data) || isSafeAttachmentRef(data.attachment_url, 2000))
         && (!('attachment_name' in data) || isOptionalString(data.attachment_name, 255))
         && data.created_at is timestamp;
     }
@@ -135,7 +165,7 @@ service cloud.firestore {
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && (!('description' in data) || isOptionalString(data.description, 5000))
         && (!('planned_at' in data) || isOptionalString(data.planned_at, 64))
-        && (!('attachment_url' in data) || isOptionalString(data.attachment_url, 2000))
+        && (!('attachment_url' in data) || isSafeAttachmentRef(data.attachment_url, 2000))
         && (!('attachment_name' in data) || isOptionalString(data.attachment_name, 255))
         && data.created_at is timestamp;
     }
@@ -149,9 +179,9 @@ service cloud.firestore {
         && isValidId(data.exercise_id)
         && isValidId(data.student_id)
         && (!('note' in data) || isOptionalString(data.note, 5000))
-        && (!('attachment_url' in data) || isOptionalString(data.attachment_url, 2000))
+        && (!('attachment_url' in data) || isSafeAttachmentRef(data.attachment_url, 2000))
         && data.status in ['submitted', 'graded']
-        && (!('grade' in data) || data.grade == null || (data.grade is number && data.grade >= 0 && data.grade <= 20))
+        && (!('grade' in data) || data.grade == null || (data.status == 'graded' && data.grade is number && data.grade >= 0 && data.grade <= 20))
         && (!('feedback' in data) || isOptionalString(data.feedback, 3000))
         && data.created_at is timestamp
         && (!('updated_at' in data) || data.updated_at is timestamp);
@@ -164,7 +194,7 @@ service cloud.firestore {
         && (!('class_id' in data) || isOptionalString(data.class_id, 128))
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && (!('description' in data) || isOptionalString(data.description, 2000))
-        && data.url is string && data.url.size() >= 1 && data.url.size() <= 2000
+        && isSafeAttachmentRef(data.url, 2000) && data.url != null
         && data.created_at is timestamp;
     }
 
@@ -220,7 +250,7 @@ service cloud.firestore {
       return data.keys().hasAll(['title', 'image_url', 'position', 'active'])
         && data.keys().hasOnly(['title', 'image_url', 'position', 'active', 'created_at'])
         && data.title is string && data.title.size() <= 200
-        && data.image_url is string && data.image_url.size() >= 1 && data.image_url.size() <= 2000
+        && isSafeHttpUrl(data.image_url, 2000)
         && data.position is number && data.position >= 0
         && data.active is bool
         && (!('created_at' in data) || data.created_at is timestamp);
@@ -264,7 +294,7 @@ service cloud.firestore {
         && data.to is string && data.to.size() >= 1 && data.to.size() <= 128
         && data.kind in ['text', 'file', 'voice']
         && (!('text' in data) || isOptionalString(data.text, 4000))
-        && (!('path' in data) || isOptionalString(data.path, 850000))
+        && (!('path' in data) || isSafeStaffMessagePath(data.path))
         && (!('mimeType' in data) || isOptionalString(data.mimeType, 100))
         && (!('fileName' in data) || isOptionalString(data.fileName, 255))
         && (!('duration' in data) || data.duration == null || data.duration is number)
@@ -343,6 +373,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'full_name', 'identifiant', 'can_add_reinforcement', 'class_id', 'track', 'avatar', 'subject', 'updated_at'
         ])
+        && (!('updated_at' in incoming().diff(existing()).affectedKeys()) || incoming().updated_at == request.time)
         && (
           !('identifiant' in incoming().diff(existing()).affectedKeys())
           || (userId == 'admin' && incoming().identifiant == 'admin')
@@ -509,7 +540,8 @@ service cloud.firestore {
         && incoming().user_id == userId;
       allow update: if isValidId(userId)
         && isValidUserSettings(incoming())
-        && incoming().user_id == existing().user_id;
+        && incoming().user_id == existing().user_id
+        && (!('updated_at' in incoming()) || incoming().updated_at == request.time);
     }
 
     match /app_settings/{settingId} {

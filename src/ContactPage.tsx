@@ -91,10 +91,10 @@ export default function ContactPage({ onSignIn }: { onSignIn: () => void }) {
                       <li className="pv-channel" key={channel.id}>
                         <span className="pv-channel-kind">{KIND_LABEL[channel.kind] ?? 'Information'}</span>
                         <strong>{channel.label}</strong>
-                        {channel.kind === 'email' ? (
-                          <a href={`mailto:${channel.value}`}>{channel.value}</a>
-                        ) : channel.kind === 'telephone' ? (
-                          <a href={`tel:${channel.value.replace(/\s+/g, '')}`}>{channel.value}</a>
+                        {channel.kind === 'email' && /^[^\s@?#]+@[^\s@?#]+\.[^\s@?#]+$/.test(channel.value.trim()) ? (
+                          <a href={`mailto:${encodeURIComponent(channel.value.trim()).replace(/%40/g, '@')}`}>{channel.value}</a>
+                        ) : channel.kind === 'telephone' && /^\+?[0-9\s()-]{6,30}$/.test(channel.value.trim()) ? (
+                          <a href={`tel:${channel.value.replace(/[^+0-9()-]/g, '')}`}>{channel.value}</a>
                         ) : (
                           <span>{channel.value}</span>
                         )}
@@ -123,6 +123,7 @@ export default function ContactPage({ onSignIn }: { onSignIn: () => void }) {
                       <Field label="Votre nom">
                         <input
                           required
+                          maxLength={120}
                           value={name}
                           onChange={(event) => setName(event.target.value)}
                           placeholder="Prénom et nom…"
@@ -133,6 +134,7 @@ export default function ContactPage({ onSignIn }: { onSignIn: () => void }) {
                         <input
                           required
                           type="email"
+                          maxLength={200}
                           value={email}
                           onChange={(event) => setEmail(event.target.value)}
                           placeholder="exemple@mail.com…"
@@ -145,6 +147,7 @@ export default function ContactPage({ onSignIn }: { onSignIn: () => void }) {
                       <input
                         type="tel"
                         inputMode="tel"
+                        maxLength={60}
                         value={phone}
                         onChange={(event) => setPhone(event.target.value)}
                         placeholder="+221 77 000 00 00…"

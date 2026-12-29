@@ -293,22 +293,11 @@ export async function purgeObsoleteAccounts(): Promise<string[]> {
     const removedIds: string[] = [];
     for (const d of snap.docs) {
       const data = d.data();
-      const raw = `${d.id} ${String(data.email ?? '')} ${String(data.identifiant ?? '')} ${String(data.full_name ?? '')}`.toLowerCase();
-      const fullName = String(data.full_name ?? '')
-        .trim()
-        .toLowerCase()
-        .replace(/\s+/g, ' ');
       const isStrayAdmin = data.role === 'admin' && d.id !== 'admin';
-      const isObsoleteUser = raw.includes('ibzodipolla');
-      const isRetiredTeacher = data.role === 'teacher' && fullName === 'mod diop';
-      if (isStrayAdmin || isObsoleteUser || isRetiredTeacher) {
+      if (isStrayAdmin) {
         await deleteSchoolAccount(d.id);
         removedIds.push(d.id);
       }
-    }
-    const legacyCred = await getDoc(doc(db, 'auth_credentials', 'ibzodipolla'));
-    if (legacyCred.exists()) {
-      await deleteDoc(legacyCred.ref);
     }
     return removedIds;
   } catch {

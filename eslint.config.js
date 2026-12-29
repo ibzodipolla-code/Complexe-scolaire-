@@ -7,15 +7,7 @@ import firebaseRulesPlugin from '@firebase/eslint-plugin-security-rules';
 
 export default tseslint.config(
   {
-    ignores: [
-      'dist/**/*',
-      'examples',
-      'src/app',
-      'src/components/ui',
-      'src/hooks',
-      'src/lib/db.ts',
-      'src/lib/utils.ts',
-    ],
+    ignores: ['dist/**/*'],
   },
   firebaseRulesPlugin.configs['flat/recommended'],
   {
