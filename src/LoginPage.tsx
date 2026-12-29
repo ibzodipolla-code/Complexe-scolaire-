@@ -95,7 +95,7 @@ export default function LoginPage({ onSignedIn }: { onSignedIn: (profile: Profil
                 required
                 value={identifiant}
                 onChange={(event) => setIdentifiant(event.target.value)}
-                placeholder="Ex. admin, ENS-0001 ou ETU-0001"
+                placeholder="Mettez votre identifiant"
                 autoComplete="username"
                 spellCheck={false}
                 autoFocus
@@ -109,7 +109,6 @@ export default function LoginPage({ onSignedIn }: { onSignedIn: (profile: Profil
                   type={showPassword ? 'text' : 'password'}
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
-                  placeholder="••••••••"
                   autoComplete="current-password"
                   style={{ paddingRight: 40 }}
                 />

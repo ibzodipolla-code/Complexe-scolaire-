@@ -1,29 +1,43 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { addDoc, collection, getDocs, limit, orderBy, query, serverTimestamp, where } from 'firebase/firestore';
-import { ArrowRight, ExternalLink, Play } from 'lucide-react';
+import { ArrowRight, Download, ExternalLink, Play } from 'lucide-react';
 import SettingsScreen from '@/SettingsScreen';
 import AppShell, { type NavEntry } from '@/AppShell';
+import { AttachmentPreview } from '@/components/AttachmentPreview';
 import { Badge, EmptyState, FilterTabs, KpiStrip, MetaLine, Modal, PageHeader, SearchBar } from '@/components/ui';
 import { db, FIRESTORE_EPOCH, handleFirestoreError, OperationType, timestampToIso } from '@/lib/firebase';
 import { createSchoolFileUrl, removeSchoolFile, uploadSchoolFile } from '@/lib/storage';
 import { useSettings } from '@/lib/settings';
-import { formatDate, formatDateTime, identifierOf, type Announcement, type Exercise, type Profile, type Submission, type VideoItem } from '@/types';
 import {
+  formatDate,
+  formatDateTime,
+  identifierOf,
+  type Announcement,
+  type CourseItem,
+  type Exercise,
+  type PracticeExercise,
+  type Profile,
+  type Submission,
+  type VideoItem,
+} from '@/types';
+import {
+  IconBookCourse,
   IconFilm,
+  IconNotebook,
   IconOpenBook,
   IconPaperPlane,
-  IconSliders,
   IconSpeaker,
   IconSunrise,
 } from '@/icons';
 
 const nav: NavEntry[] = [
   { id: 'overview', label: 'Vue d’ensemble', icon: <IconSunrise /> },
-  { id: 'exercises', label: 'Mes exercices', icon: <IconOpenBook /> },
+  { id: 'courses', label: 'Cours', icon: <IconBookCourse /> },
+  { id: 'practice', label: 'Exercices', icon: <IconOpenBook /> },
+  { id: 'exercises', label: 'Exercices à rendre', icon: <IconNotebook /> },
   { id: 'submissions', label: 'Mes rendus', icon: <IconPaperPlane /> },
   { id: 'videos', label: 'Vidéos', icon: <IconFilm /> },
   { id: 'announcements', label: 'Annonces', icon: <IconSpeaker /> },
-  { id: 'settings', label: 'Paramètres', icon: <IconSliders /> },
 ];
 
 type SubmitState = { exercise: Exercise; note: string; file: File | null; error: string | null; busy: boolean } | null;
@@ -38,6 +52,8 @@ export default function StudentApp({ profile }: { profile: Profile }) {
     setSubPage(null);
     setNavTick((n) => n + 1);
   };
+  const [courses, setCourses] = useState<CourseItem[]>([]);
+  const [practiceExercises, setPracticeExercises] = useState<PracticeExercise[]>([]);
   const [exercises, setExercises] = useState<Exercise[]>([]);
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [videos, setVideos] = useState<VideoItem[]>([]);
@@ -68,13 +84,53 @@ export default function StudentApp({ profile }: { profile: Profile }) {
     }
     const load = async (): Promise<void> => {
       try {
-        const [exSnap, subSnap, vidAllSnap, vidClassSnap, annSnap] = await Promise.all([
+        const [crsSnap, pracSnap, exSnap, subSnap, vidAllSnap, vidClassSnap, annSnap] = await Promise.all([
+          getDocs(query(collection(db, 'courses'), where('class_id', '==', profile.class_id), limit(100))),
+          getDocs(query(collection(db, 'practice_exercises'), where('class_id', '==', profile.class_id), limit(100))),
           getDocs(query(collection(db, 'exercises'), where('class_id', '==', profile.class_id), limit(100))),
           getDocs(query(collection(db, 'submissions'), where('student_id', '==', profile.id), limit(100))),
           getDocs(query(collection(db, 'videos'), where('class_id', '==', null), limit(100))),
           getDocs(query(collection(db, 'videos'), where('class_id', '==', profile.class_id), limit(100))),
           getDocs(query(collection(db, 'announcements'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(100))),
         ]);
+
+        setCourses(
+          crsSnap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                id: d.id,
+                class_id: String(data.class_id ?? ''),
+                teacher_id: String(data.teacher_id ?? ''),
+                subject: (data.subject as string | null) ?? null,
+                title: String(data.title ?? ''),
+                description: (data.description as string | null) ?? null,
+                attachment_url: (data.attachment_url as string | null) ?? null,
+                attachment_name: (data.attachment_name as string | null) ?? null,
+                created_at: timestampToIso(data.created_at),
+              };
+            })
+            .sort((a, b) => b.created_at.localeCompare(a.created_at)),
+        );
+
+        setPracticeExercises(
+          pracSnap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                id: d.id,
+                class_id: String(data.class_id ?? ''),
+                teacher_id: String(data.teacher_id ?? ''),
+                subject: (data.subject as string | null) ?? null,
+                title: String(data.title ?? ''),
+                description: (data.description as string | null) ?? null,
+                attachment_url: (data.attachment_url as string | null) ?? null,
+                attachment_name: (data.attachment_name as string | null) ?? null,
+                created_at: timestampToIso(data.created_at),
+              };
+            })
+            .sort((a, b) => b.created_at.localeCompare(a.created_at)),
+        );
 
         setExercises(
           exSnap.docs
@@ -153,7 +209,6 @@ export default function StudentApp({ profile }: { profile: Profile }) {
 
   const submittedIds = new Set(submissions.map((item) => item.exercise_id));
   const pending = exercises.filter((item) => !submittedIds.has(item.id));
-  const reviewedCount = submissions.filter((item) => item.status === 'graded').length;
 
   const openSubmit = (exercise: Exercise): void => setSubmitting({ exercise, note: '', file: null, error: null, busy: false });
 
@@ -208,13 +263,34 @@ export default function StudentApp({ profile }: { profile: Profile }) {
     overview: (
       <OverviewScreen
         profile={profile}
+        coursesCount={courses.length}
+        practiceCount={practiceExercises.length}
         pending={pending}
         submissionsCount={submissions.length}
-        reviewed={reviewedCount}
         videos={videos.length}
         announcements={announcements.slice(0, 3)}
         onSubmit={openSubmit}
         onNavigate={handleNavigate}
+      />
+    ),
+    courses: (
+      <StudentResourcesScreen
+        title="Cours"
+        subtitle="Libre accès · sans échéance"
+        searchPlaceholder="Rechercher un cours…"
+        emptyTitle="Aucun cours publié pour votre classe"
+        emptyIcon={<IconBookCourse size={24} />}
+        items={courses}
+      />
+    ),
+    practice: (
+      <StudentResourcesScreen
+        title="Exercices"
+        subtitle="Libre accès · sans rendu obligatoire"
+        searchPlaceholder="Rechercher un exercice…"
+        emptyTitle="Aucun exercice en libre accès"
+        emptyIcon={<IconOpenBook size={24} />}
+        items={practiceExercises}
       />
     ),
     exercises: (
@@ -295,18 +371,20 @@ export default function StudentApp({ profile }: { profile: Profile }) {
 
 function OverviewScreen({
   profile,
+  coursesCount,
+  practiceCount,
   pending,
   submissionsCount,
-  reviewed,
   videos,
   announcements,
   onSubmit,
   onNavigate,
 }: {
   profile: Profile;
+  coursesCount: number;
+  practiceCount: number;
   pending: Exercise[];
   submissionsCount: number;
-  reviewed: number;
   videos: number;
   announcements: Announcement[];
   onSubmit: (exercise: Exercise) => void;
@@ -317,20 +395,21 @@ function OverviewScreen({
     <>
       <PageHeader
         title={`Bonjour, ${firstName}`}
-        subtitle={`Identifiant ${profile.identifiant ?? identifierOf(profile.email)} · ${profile.track === 'renforcement' ? 'En renforcement' : 'En cours'}`}
+        subtitle={`${profile.identifiant ?? identifierOf(profile.email)} · ${profile.track === 'renforcement' ? 'En renforcement' : 'En cours'}`}
         action={
           <button className="btn btn-primary" type="button" onClick={() => onNavigate('exercises')}>
-            Tous les exercices <ArrowRight size={14} />
+            Exercices à rendre <ArrowRight size={14} />
           </button>
         }
       />
 
       <KpiStrip
         items={[
-          { label: 'À rendre', value: pending.length, note: pending.length === 0 ? 'À jour' : 'En attente' },
-          { label: 'Travaux rendus', value: submissionsCount, note: 'Total déposé' },
-          { label: 'Corrigés', value: reviewed, note: 'Avec retour' },
-          { label: 'Séances vidéo', value: videos, note: 'Ressources de cours' },
+          { label: 'Cours', value: coursesCount },
+          { label: 'Exercices', value: practiceCount },
+          { label: 'À rendre', value: pending.length },
+          { label: 'Rendus', value: submissionsCount },
+          { label: 'Vidéos', value: videos },
         ]}
       />
 
@@ -393,6 +472,115 @@ function OverviewScreen({
   );
 }
 
+function StudentResourcesScreen({
+  title,
+  subtitle,
+  searchPlaceholder,
+  emptyTitle,
+  emptyIcon,
+  items,
+}: {
+  title: string;
+  subtitle: string;
+  searchPlaceholder: string;
+  emptyTitle: string;
+  emptyIcon: ReactNode;
+  items: (CourseItem | PracticeExercise)[];
+}) {
+  const [queryText, setQueryText] = useState('');
+  const [subjectFilter, setSubjectFilter] = useState('all');
+
+  const subjects = useMemo(() => {
+    const list = new Set<string>();
+    for (const item of items) {
+      if (item.subject) list.add(item.subject);
+    }
+    return [...list].sort((a, b) => a.localeCompare(b, 'fr'));
+  }, [items]);
+
+  const filtered = useMemo(() => {
+    const q = queryText.trim().toLowerCase();
+    return items.filter((item) => {
+      if (subjectFilter !== 'all' && item.subject !== subjectFilter) return false;
+      if (
+        q &&
+        !item.title.toLowerCase().includes(q) &&
+        !(item.description ?? '').toLowerCase().includes(q) &&
+        !(item.subject ?? '').toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [items, queryText, subjectFilter]);
+
+  return (
+    <>
+      <PageHeader title={title} subtitle={subtitle} />
+      {items.length > 0 && (
+        <div className="toolbar">
+          <SearchBar
+            value={queryText}
+            onChange={setQueryText}
+            placeholder={searchPlaceholder}
+            label={searchPlaceholder}
+          />
+          {subjects.length > 1 && (
+            <select
+              className="filter-select"
+              aria-label="Filtrer par matière"
+              value={subjectFilter}
+              onChange={(event) => setSubjectFilter(event.target.value)}
+            >
+              <option value="all">Toutes les matières ({items.length})</option>
+              {subjects.map((subj) => (
+                <option key={subj} value={subj}>
+                  {subj} ({items.filter((i) => i.subject === subj).length})
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      )}
+      {filtered.length === 0 ? (
+        <EmptyState icon={emptyIcon} title={emptyTitle} />
+      ) : (
+        <div className="cards">
+          {filtered.map((item) => {
+            const isExternal = Boolean(item.attachment_url && item.attachment_url.startsWith('http'));
+            return (
+              <article className="card" key={item.id}>
+                <div className="card-top">
+                  <MetaLine items={[item.subject, formatDate(item.created_at)]} />
+                </div>
+                <h3>{item.title}</h3>
+                {item.description && <p>{item.description}</p>}
+                {item.attachment_url && (
+                  <div className="attach-card-media">
+                    <AttachmentPreview path={item.attachment_url} label={item.attachment_name ?? item.title} />
+                  </div>
+                )}
+                {item.attachment_url && (
+                  <div className="card-actions">
+                    <span />
+                    <button
+                      className="btn btn-primary btn-small"
+                      type="button"
+                      onClick={() => void openSchoolFile(item.attachment_url!, item.attachment_name ?? item.title)}
+                    >
+                      {isExternal ? <><ExternalLink size={13} /> Ouvrir</> : <><Download size={13} /> Télécharger</>}
+                    </button>
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </>
+  );
+}
+
 function ExercisesScreen({
   exercises,
   submittedIds,
@@ -421,13 +609,13 @@ function ExercisesScreen({
 
   return (
     <>
-      <PageHeader title="Mes exercices" subtitle={`${exercises.length} exercice${exercises.length > 1 ? 's' : ''} assigné${exercises.length > 1 ? 's' : ''}`} />
+      <PageHeader title="Exercices à rendre" />
       <div className="toolbar">
         <SearchBar
           value={queryText}
           onChange={setQueryText}
-          placeholder="Rechercher un exercice…"
-          label="Rechercher un exercice"
+          placeholder="Rechercher un exercice à rendre…"
+          label="Rechercher un exercice à rendre"
         />
         <FilterTabs
           label="Filtrer par état"
@@ -442,7 +630,7 @@ function ExercisesScreen({
       </div>
 
       {filtered.length === 0 ? (
-        <EmptyState icon={<IconOpenBook size={24} />} title="Aucun exercice correspondant" />
+        <EmptyState icon={<IconNotebook size={24} />} title="Aucun exercice à rendre" />
       ) : (
         <div className="cards">
           {filtered.map((item) => {
@@ -455,10 +643,15 @@ function ExercisesScreen({
                 </div>
                 <h3>{item.title}</h3>
                 <p>{item.instruction}</p>
+                {item.attachment_url && (
+                  <div className="attach-card-media">
+                    <AttachmentPreview path={item.attachment_url} label={item.title} />
+                  </div>
+                )}
                 {(item.attachment_url || !done) && (
                   <div className="card-actions">
                     {item.attachment_url ? (
-                      <button className="link" type="button" onClick={() => void openSchoolFile(item.attachment_url!)}>
+                      <button className="link" type="button" onClick={() => void openSchoolFile(item.attachment_url!, item.title)}>
                         Document joint <ExternalLink size={13} />
                       </button>
                     ) : <span />}
@@ -478,13 +671,17 @@ function ExercisesScreen({
   );
 }
 
-async function openSchoolFile(path: string): Promise<void> {
+async function openSchoolFile(path: string, fileName?: string): Promise<void> {
   const url = await createSchoolFileUrl(path);
   if (!url) return;
   const link = document.createElement('a');
   link.href = url;
-  link.target = '_blank';
-  link.rel = 'noopener noreferrer';
+  if (url.startsWith('data:')) {
+    link.download = fileName ?? 'document';
+  } else {
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+  }
   document.body.appendChild(link);
   link.click();
   link.remove();
@@ -492,7 +689,7 @@ async function openSchoolFile(path: string): Promise<void> {
 
 function SubmissionsScreen({ submissions, exercises }: { submissions: Submission[]; exercises: Exercise[] }) {
   const [filter, setFilter] = useState<'all' | 'pending' | 'graded'>('all');
-  const titleOf = (id: string): string => exercises.find((item) => item.id === id)?.title ?? 'Exercice';
+  const titleOf = (id: string): string => exercises.find((item) => item.id === id)?.title ?? 'Exercice à rendre';
 
   const filtered = submissions.filter((item) => {
     if (filter === 'pending' && item.status !== 'submitted') return false;
@@ -502,7 +699,7 @@ function SubmissionsScreen({ submissions, exercises }: { submissions: Submission
 
   return (
     <>
-      <PageHeader title="Mes rendus" subtitle="Historique de vos devoirs déposés et retours des professeurs" />
+      <PageHeader title="Mes rendus" />
       <div className="toolbar">
         <FilterTabs
           label="Filtrer les rendus"
@@ -533,6 +730,11 @@ function SubmissionsScreen({ submissions, exercises }: { submissions: Submission
                 {item.status === 'graded' && item.feedback && (
                   <small className="feedback-line">Retour : « {item.feedback} »</small>
                 )}
+                {item.attachment_url && (
+                  <div className="attach-card-media">
+                    <AttachmentPreview path={item.attachment_url} label={`Rendu · ${titleOf(item.exercise_id)}`} compact />
+                  </div>
+                )}
               </div>
               {item.status === 'graded' ? <Badge tone="green">Traité</Badge> : <Badge tone="blue">En attente</Badge>}
             </div>
@@ -552,7 +754,7 @@ function VideosScreen({ videos, onPlay }: { videos: VideoItem[]; onPlay: (video:
 
   return (
     <>
-      <PageHeader title="Vidéos de cours" subtitle="Enregistrements et supports vidéo accessibles pour votre classe" />
+      <PageHeader title="Vidéos" />
       {videos.length > 0 && (
         <div className="toolbar">
           <SearchBar value={queryText} onChange={setQueryText} placeholder="Rechercher une vidéo…" label="Rechercher une vidéo" />
@@ -586,7 +788,7 @@ function VideosScreen({ videos, onPlay }: { videos: VideoItem[]; onPlay: (video:
 function AnnouncementsScreen({ announcements }: { announcements: Announcement[] }) {
   return (
     <>
-      <PageHeader title="Annonces" subtitle="Informations officielles de la direction et des enseignants" />
+      <PageHeader title="Annonces" />
       {announcements.length === 0 ? (
         <EmptyState icon={<IconSpeaker size={24} />} title="Aucune annonce" />
       ) : (

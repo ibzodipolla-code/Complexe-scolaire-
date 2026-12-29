@@ -1,15 +1,16 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, orderBy, query, serverTimestamp, setDoc, updateDoc, where } from 'firebase/firestore';
-import { ArrowLeftRight, Check, Copy, KeyRound, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeftRight, Check, Copy, Eye, EyeOff, KeyRound, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import SettingsScreen from '@/SettingsScreen';
 import Messenger from '@/Messenger';
 import AppShell, { type NavEntry } from '@/AppShell';
 import UserAvatar from '@/components/UserAvatar';
 import { Badge, ConfirmDialog, EmptyState, Field, FilterTabs, KpiStrip, MetaLine, Modal, PageHeader, SearchBar } from '@/components/ui';
 import { db, FIRESTORE_EPOCH, handleFirestoreError, OperationType, timestampToIso } from '@/lib/firebase';
-import { createSchoolAccountInDb, setAccountPassword } from '@/lib/auth';
+import { createSchoolAccountInDb, generateUniquePassword, isIdentifierTaken, setAccountPassword } from '@/lib/auth';
 import {
   createClassInDb,
+  createSubjectInDb,
   deleteClassFromDb,
   deleteSchoolAccount,
   deleteWithTrash,
@@ -17,9 +18,10 @@ import {
   fetchContactRequests,
   fetchGalleryAdmin,
   fetchProfilesOfStudents,
+  fetchSubjects,
   fetchTrash,
   fetchTeacherAssignments,
-  purgeRetiredTeacherProfiles,
+  purgeObsoleteAccounts,
   purgeTrashEntry,
   restoreFromTrash,
   type ContactChannel,
@@ -27,7 +29,7 @@ import {
   type GalleryItem,
   type TrashEntry,
 } from '@/lib/school';
-import { formatDate, formatDateTime, identifierOf, type Announcement, type ClassInfo, type Profile, type StudentRequest } from '@/types';
+import { formatDate, formatDateTime, identifierOf, type Announcement, type ClassInfo, type Profile, type StudentRequest, type Subject } from '@/types';
 import {
   IconAccountId,
   IconChat,
@@ -37,7 +39,6 @@ import {
   IconInbox,
   IconMegaphone,
   IconOpenBook,
-  IconSliders,
   IconTrashRestore,
 } from '@/icons';
 
@@ -53,10 +54,7 @@ const nav: NavEntry[] = [
   { id: 'gallery', label: 'Galerie', icon: <IconGallery /> },
   { id: 'contact', label: 'Contact', icon: <IconContactBook /> },
   { id: 'trash', label: 'Corbeille', icon: <IconTrashRestore /> },
-  { id: 'settings', label: 'Paramètres', icon: <IconSliders /> },
 ];
-
-const DEFAULT_SCHOOL_PASSWORD = 'csse2026';
 
 function nextAccountSequence(profiles: Profile[], prefix: 'ETU' | 'ENS'): number {
   const pattern = new RegExp(`^${prefix}-(\\d+)$`);
@@ -80,12 +78,18 @@ async function provisionSchoolAccount(params: {
   password?: string;
   classId: string | null;
   track: Track | null;
+  subject?: string | null;
   startSeq: number;
 }): Promise<{ identifiant: string; password: string }> {
   const prefix = params.role === 'student' ? 'ETU' : 'ENS';
-  const password = params.password?.trim() ? params.password : DEFAULT_SCHOOL_PASSWORD;
-  const seq = params.startSeq;
-  const identifiant = `${prefix}-${String(seq).padStart(4, '0')}`;
+  const password = params.password?.trim() ? params.password.trim() : generateUniquePassword();
+  let seq = params.startSeq;
+  let identifiant = `${prefix}-${String(seq).padStart(4, '0')}`;
+  for (let attempt = 0; attempt < 50; attempt++) {
+    if (!(await isIdentifierTaken(identifiant))) break;
+    seq += 1;
+    identifiant = `${prefix}-${String(seq).padStart(4, '0')}`;
+  }
   await createSchoolAccountInDb({
     identifiant,
     password,
@@ -93,6 +97,7 @@ async function provisionSchoolAccount(params: {
     fullName: params.fullName,
     classId: params.role === 'student' ? params.classId : null,
     track: params.role === 'student' ? params.track : null,
+    subject: params.role === 'teacher' ? (params.subject?.trim() || null) : null,
   });
   return { identifiant, password };
 }
@@ -104,7 +109,8 @@ type CreatedAccount = {
   defaultClassId?: string;
   defaultTrack?: Track;
 } | null;
-type AssignState = { teacher: Profile; classIds: string[] } | null;
+type AssignState = { teacher: Profile } | null;
+type SubjectState = { teacher: Profile } | null;
 type RenameState = { profile: Profile } | null;
 type PasswordResetState = { profile: Profile } | null;
 type PlacementState = { profile: Profile } | null;
@@ -129,11 +135,13 @@ export default function AdminApp({ profile }: { profile: Profile }) {
   const [students, setStudents] = useState<Profile[]>([]);
   const [teachers, setTeachers] = useState<Profile[]>([]);
   const [classes, setClasses] = useState<ClassInfo[]>([]);
+  const [subjects, setSubjects] = useState<Subject[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [requests, setRequests] = useState<StudentRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [created, setCreated] = useState<CreatedAccount>(null);
   const [assigning, setAssigning] = useState<AssignState>(null);
+  const [editingSubject, setEditingSubject] = useState<SubjectState>(null);
   const [renaming, setRenaming] = useState<RenameState>(null);
   const [resettingPassword, setResettingPassword] = useState<PasswordResetState>(null);
   const [editingPlacement, setEditingPlacement] = useState<PlacementState>(null);
@@ -141,17 +149,19 @@ export default function AdminApp({ profile }: { profile: Profile }) {
 
   const loadAll = async (): Promise<void> => {
     try {
-      await purgeRetiredTeacherProfiles();
+      await purgeObsoleteAccounts();
 
-      const [sts, tcsSnap, clsSnap, annSnap, reqsSnap] = await Promise.all([
+      const [sts, tcsSnap, clsSnap, subList, annSnap, reqsSnap] = await Promise.all([
         fetchProfilesOfStudents(null),
         getDocs(query(collection(db, 'profiles'), where('role', '==', 'teacher'), limit(200))),
         getDocs(query(collection(db, 'classes'), where('level', '>=', 0), limit(50))),
+        fetchSubjects(),
         getDocs(query(collection(db, 'announcements'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(100))),
         getDocs(query(collection(db, 'student_requests'), where('status', '==', 'pending'), limit(100))),
       ]);
 
       setStudents(sts);
+      setSubjects(subList);
       setTeachers(
         tcsSnap.docs
           .map((d) => {
@@ -166,6 +176,7 @@ export default function AdminApp({ profile }: { profile: Profile }) {
               track: (data.track as Profile['track']) ?? null,
               can_add_reinforcement: data.can_add_reinforcement === true,
               avatar: typeof data.avatar === 'string' ? data.avatar : null,
+              subject: typeof data.subject === 'string' ? data.subject : null,
             };
           })
           .sort((a, b) => a.full_name.localeCompare(b.full_name, 'fr')),
@@ -221,9 +232,16 @@ export default function AdminApp({ profile }: { profile: Profile }) {
     void loadAll();
   }, []);
 
-  if (loading) return <div className="boot">Chargement de l’administration…</div>;
+  if (loading) return <div className="boot">Chargement…</div>;
 
   const classNameOf = (id: string | null): string => classes.find((item) => item.id === id)?.name ?? '—';
+
+  const handleSubjectAdded = (subject: Subject): void => {
+    setSubjects((current) => {
+      if (current.some((s) => s.id === subject.id)) return current;
+      return [...current, subject].sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+    });
+  };
 
   const screens: Record<string, ReactNode> = {
     overview: (
@@ -245,17 +263,17 @@ export default function AdminApp({ profile }: { profile: Profile }) {
     messenger: <Messenger profile={profile} resetSignal={navTick} onConversationChange={setSubPage} />,
     accounts: (
       <AccountsScreen
-        adminProfile={profile}
         students={students}
         teachers={teachers}
         classes={classes}
         classNameOf={classNameOf}
         onNew={() => setCreated({ identifiant: '', password: '', fullName: '' })}
-        onAssign={(teacher) => setAssigning({ teacher, classIds: [] })}
+        onAssign={(teacher) => setAssigning({ teacher })}
+        onEditSubject={(teacher) => setEditingSubject({ teacher })}
         onEditPlacement={(student) => setEditingPlacement({ profile: student })}
         onRename={(target) => setRenaming({ profile: target })}
         onChangePassword={(target) => setResettingPassword({ profile: target })}
-        onDeleted={() => void loadAll()}
+        onUpdated={() => void loadAll()}
       />
     ),
     classes: (
@@ -353,6 +371,8 @@ export default function AdminApp({ profile }: { profile: Profile }) {
       <AccountForm
         classes={classes}
         students={students}
+        subjects={subjects}
+        onSubjectAdded={handleSubjectAdded}
         nextStudentSeq={nextAccountSequence(students, 'ETU')}
         nextTeacherSeq={nextAccountSequence(teachers, 'ENS')}
         open={created !== null && !created.identifiant}
@@ -373,6 +393,18 @@ export default function AdminApp({ profile }: { profile: Profile }) {
           onClose={() => setAssigning(null)}
           onSaved={() => {
             setAssigning(null);
+            void loadAll();
+          }}
+        />
+      )}
+      {editingSubject && (
+        <EditTeacherSubjectModal
+          teacher={editingSubject.teacher}
+          subjects={subjects}
+          onSubjectAdded={handleSubjectAdded}
+          onClose={() => setEditingSubject(null)}
+          onSaved={() => {
+            setEditingSubject(null);
             void loadAll();
           }}
         />
@@ -433,8 +465,7 @@ function AdminOverview({
   return (
     <>
       <PageHeader
-        title="Administration"
-        subtitle="Pilotage des élèves en cours, du renforcement, des classes et des publications"
+        title="Vue générale"
         action={
           <button className="btn btn-primary" type="button" onClick={onNewAccount}>
             <Plus size={15} /> Nouveau compte
@@ -444,11 +475,11 @@ function AdminOverview({
 
       <KpiStrip
         items={[
-          { label: 'Élèves en cours', value: courseStudentsCount, note: 'Parcours école' },
-          { label: 'Élèves en renforcement', value: reinforcementStudentsCount, note: 'Soutien & perfectionnement' },
-          { label: 'Professeurs', value: teachers.length, note: teachers.length === 0 ? 'Aucun professeur' : 'Corps enseignant' },
-          { label: 'Classes', value: classes.length, note: 'Seconde S – Terminale' },
-          { label: 'Demandes', value: requests.length, note: requests.length > 0 ? 'À valider' : 'Aucune en attente' },
+          { label: 'Élèves en cours', value: courseStudentsCount },
+          { label: 'Élèves en renforcement', value: reinforcementStudentsCount },
+          { label: 'Professeurs', value: teachers.length },
+          { label: 'Classes', value: classes.length },
+          { label: 'Demandes', value: requests.length },
         ]}
       />
 
@@ -456,9 +487,9 @@ function AdminOverview({
         <div>
           <section className="panel">
             <div className="panel-head">
-              <h2>Répartition par classe</h2>
+              <h2>Classes</h2>
               <button className="link" type="button" onClick={() => onNavigate('classes')}>
-                Ouvrir les classes
+                Gérer
               </button>
             </div>
             {classes.length === 0 ? (
@@ -482,7 +513,7 @@ function AdminOverview({
                       <strong>{cls.name}</strong>
                       <small>
                         {total === 0
-                          ? 'Aucun élève inscrit'
+                          ? 'Aucun élève'
                           : `${courseCount} en cours · ${reinfCount} en renforcement`}
                       </small>
                     </div>
@@ -504,7 +535,7 @@ function AdminOverview({
           {requests.length > 0 && (
             <section className="panel">
               <div className="panel-head">
-                <h2>Demandes récentes</h2>
+                <h2>Demandes</h2>
                 <button className="link" type="button" onClick={() => onNavigate('requests')}>
                   Traiter ({requests.length})
                 </button>
@@ -525,7 +556,7 @@ function AdminOverview({
         <div>
           <section className="panel">
             <div className="panel-head">
-              <h2>Dernières annonces</h2>
+              <h2>Annonces</h2>
               <button className="link" type="button" onClick={() => onNavigate('announcements')}>
                 Gérer
               </button>
@@ -543,23 +574,6 @@ function AdminOverview({
                 </div>
               ))
             )}
-          </section>
-
-          <section className="panel">
-            <div className="panel-head">
-              <h2>Accès directs</h2>
-            </div>
-            <div className="table-actions">
-              <button className="btn btn-primary" type="button" onClick={() => onNavigate('accounts')}>
-                <IconAccountId size={15} /> Comptes &amp; renforcement
-              </button>
-              <button className="btn" type="button" onClick={() => onNavigate('classes')}>
-                <IconOpenBook size={15} /> Classes ({classes.length})
-              </button>
-              <button className="btn" type="button" onClick={() => onNavigate('messenger')}>
-                <IconChat size={15} /> Messagerie
-              </button>
-            </div>
           </section>
         </div>
       </div>
@@ -668,8 +682,7 @@ function GalleryAdmin() {
     <>
       <PageHeader
         title="Galerie"
-        subtitle="Photographies publiées sur le site public de l’établissement"
-        action={<button className="btn btn-primary" type="button" onClick={openCreate}><Plus size={15} /> Ajouter une image</button>}
+        action={<button className="btn btn-primary" type="button" onClick={openCreate}><Plus size={15} /> Ajouter</button>}
       />
       {items === null ? (
         <p className="muted">Chargement…</p>
@@ -827,7 +840,7 @@ function ContactAdmin() {
 
   return (
     <>
-      <PageHeader title="Contact" subtitle="Coordonnées publiques et messages reçus via le formulaire du site" />
+      <PageHeader title="Contact" />
       <section className="panel">
         <h2>{editing ? 'Modifier le canal' : 'Ajouter un canal de contact'}</h2>
         <div className="form-grid">
@@ -993,7 +1006,7 @@ function TrashAdmin() {
 
   return (
     <>
-      <PageHeader title="Corbeille" subtitle="Éléments supprimés pouvant être restaurés ou purgés" />
+      <PageHeader title="Corbeille" />
       {restored && <div className="form-success" role="status">« {restored} » a bien été restauré.</div>}
       {rows === null ? (
         <p className="muted">Chargement…</p>
@@ -1036,35 +1049,55 @@ function TrashAdmin() {
 /* =============== Comptes =============== */
 
 function AccountsScreen({
-  adminProfile,
   students,
   teachers,
   classes,
   classNameOf,
   onNew,
   onAssign,
+  onEditSubject,
   onEditPlacement,
   onRename,
   onChangePassword,
-  onDeleted,
+  onUpdated,
 }: {
-  adminProfile: Profile;
   students: Profile[];
   teachers: Profile[];
   classes: ClassInfo[];
   classNameOf: (id: string | null) => string;
   onNew: () => void;
   onAssign: (teacher: Profile) => void;
+  onEditSubject: (teacher: Profile) => void;
   onEditPlacement: (student: Profile) => void;
   onRename: (profile: Profile) => void;
   onChangePassword: (profile: Profile) => void;
-  onDeleted: () => void;
+  onUpdated: () => void;
 }) {
   const [queryText, setQueryText] = useState('');
   const [viewFilter, setViewFilter] = useState<'all' | 'ecole' | 'renforcement' | 'teachers'>('all');
   const [classFilter, setClassFilter] = useState<string>('all');
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [toDelete, setToDelete] = useState<Profile | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const menuWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const onPointer = (event: MouseEvent): void => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(event.target as Node)) {
+        setOpenMenuId(null);
+      }
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setOpenMenuId(null);
+    };
+    document.addEventListener('mousedown', onPointer);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointer);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [openMenuId]);
 
   const courseStudentsCount = students.filter((s) => s.track !== 'renforcement').length;
   const reinforcementStudentsCount = students.filter((s) => s.track === 'renforcement').length;
@@ -1093,13 +1126,26 @@ function AccountsScreen({
     [teachers, q],
   );
 
+  const toggleReinforcement = async (teacher: Profile): Promise<void> => {
+    setOpenMenuId(null);
+    try {
+      await updateDoc(doc(db, 'profiles', teacher.id), {
+        can_add_reinforcement: teacher.can_add_reinforcement !== true,
+        updated_at: serverTimestamp(),
+      });
+      onUpdated();
+    } catch {
+      /* ignore */
+    }
+  };
+
   const confirmDelete = async (): Promise<void> => {
     if (!toDelete || deleteBusy) return;
     setDeleteBusy(true);
     await deleteSchoolAccount(toDelete.id);
     setDeleteBusy(false);
     setToDelete(null);
-    onDeleted();
+    onUpdated();
   };
 
   const showStudents = viewFilter !== 'teachers';
@@ -1108,13 +1154,11 @@ function AccountsScreen({
   return (
     <>
       <PageHeader
-        title="Comptes &amp; Renforcement"
-        subtitle={`${courseStudentsCount} en cours · ${reinforcementStudentsCount} en renforcement · ${teachers.length} professeur${teachers.length > 1 ? 's' : ''}`}
+        title="Comptes"
         action={
-          <div className="table-actions">
-            <button className="btn" type="button" onClick={() => onChangePassword(adminProfile)}><KeyRound size={15} /> Mot de passe admin</button>
-            <button className="btn btn-primary" type="button" onClick={onNew}><Plus size={15} /> Nouveau compte</button>
-          </div>
+          <button className="btn btn-primary" type="button" onClick={onNew}>
+            <Plus size={15} /> Nouveau compte
+          </button>
         }
       />
 
@@ -1122,7 +1166,7 @@ function AccountsScreen({
         <SearchBar
           value={queryText}
           onChange={setQueryText}
-          placeholder="Rechercher par nom ou identifiant…"
+          placeholder="Rechercher…"
           label="Rechercher un compte"
         />
         <FilterTabs
@@ -1132,7 +1176,7 @@ function AccountsScreen({
           options={[
             { id: 'all', label: 'Tous', count: students.length + teachers.length },
             { id: 'ecole', label: 'En cours', count: courseStudentsCount },
-            { id: 'renforcement', label: 'En renforcement', count: reinforcementStudentsCount },
+            { id: 'renforcement', label: 'Renforcement', count: reinforcementStudentsCount },
             { id: 'teachers', label: 'Professeurs', count: teachers.length },
           ]}
         />
@@ -1150,6 +1194,62 @@ function AccountsScreen({
           </select>
         )}
       </div>
+
+      {showTeachers && (
+        <div className="panel" ref={menuWrapRef} style={{ padding: 0 }}>
+          <div className="table-header">
+            <h2>Professeurs</h2>
+            <span>{filteredTeachers.length}</span>
+          </div>
+          {filteredTeachers.length === 0 ? (
+            <EmptyState icon={<IconAccountId size={24} />} title="Aucun professeur" />
+          ) : (
+            <div className="teacher-raw-list">
+              {filteredTeachers.map((item) => {
+                const menuOpen = openMenuId === item.id;
+                return (
+                  <div className="teacher-raw-row" key={item.id}>
+                    <span className="teacher-raw-name">{item.full_name}</span>
+                    <div className="teacher-menu-anchor">
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label={`Actions pour ${item.full_name}`}
+                        aria-expanded={menuOpen}
+                        onClick={() => setOpenMenuId((cur) => (cur === item.id ? null : item.id))}
+                      >
+                        <MoreHorizontal size={18} />
+                      </button>
+                      {menuOpen && (
+                        <div className="action-menu" role="menu">
+                          <button type="button" role="menuitem" onClick={() => { setOpenMenuId(null); onAssign(item); }}>
+                            Affilier une classe
+                          </button>
+                          <button type="button" role="menuitem" onClick={() => { setOpenMenuId(null); onEditSubject(item); }}>
+                            {item.subject ? `Matière (${item.subject})` : 'Matière'}
+                          </button>
+                          <button type="button" role="menuitem" onClick={() => void toggleReinforcement(item)}>
+                            {item.can_add_reinforcement ? 'Retirer renforcement' : 'Autoriser renforcement'}
+                          </button>
+                          <button type="button" role="menuitem" onClick={() => { setOpenMenuId(null); onRename(item); }}>
+                            Renommer
+                          </button>
+                          <button type="button" role="menuitem" onClick={() => { setOpenMenuId(null); onChangePassword(item); }}>
+                            Mot de passe
+                          </button>
+                          <button type="button" role="menuitem" className="danger" onClick={() => { setOpenMenuId(null); setToDelete(item); }}>
+                            Supprimer
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {showStudents && (
         <div className="panel table-wrap">
@@ -1195,45 +1295,6 @@ function AccountsScreen({
                       </button>
                       <button className="btn btn-small" type="button" onClick={() => onRename(item)}><Pencil size={13} /> Nom</button>
                       <button className="btn btn-small" type="button" onClick={() => onChangePassword(item)}><KeyRound size={13} /> Mot de passe</button>
-                      <button className="btn btn-danger btn-small" type="button" onClick={() => setToDelete(item)} aria-label={`Supprimer ${item.full_name}`}>
-                        <Trash2 size={13} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-      )}
-
-      {showTeachers && (
-        <div className="panel table-wrap">
-          <div className="table-header">
-            <h2>Professeurs</h2>
-            <span>{filteredTeachers.length}</span>
-          </div>
-          {filteredTeachers.length === 0 ? (
-            <EmptyState icon={<IconAccountId size={24} />} title="Aucun professeur" />
-          ) : (
-            <table>
-              <thead><tr><th>Nom</th><th>Identifiant</th><th>Classes</th><th>Renforcement</th><th className="table-actions-col">Actions</th></tr></thead>
-              <tbody>
-                {filteredTeachers.map((item) => (
-                  <tr key={item.id}>
-                    <td>
-                      <div className="member-cell">
-                        <UserAvatar profile={item} size={28} radius={6} />
-                        <strong>{item.full_name}</strong>
-                      </div>
-                    </td>
-                    <td><span className="mono-id">{item.identifiant ?? identifierOf(item.email)}</span></td>
-                    <td><TeacherClassList teacherId={item.id} classNameOf={classNameOf} /></td>
-                    <td><ReinforcementToggle teacher={item} /></td>
-                    <td className="table-actions">
-                      <button className="btn btn-small" type="button" onClick={() => onRename(item)}><Pencil size={13} /> Nom</button>
-                      <button className="btn btn-small" type="button" onClick={() => onChangePassword(item)}><KeyRound size={13} /> Mot de passe</button>
-                      <button className="btn btn-small" type="button" onClick={() => onAssign(item)}>Classes</button>
                       <button className="btn btn-danger btn-small" type="button" onClick={() => setToDelete(item)} aria-label={`Supprimer ${item.full_name}`}>
                         <Trash2 size={13} />
                       </button>
@@ -1323,69 +1384,75 @@ function ClassesScreen({
     };
   }, [teachers]);
 
-  const totalCourse = students.filter((s) => s.track !== 'renforcement').length;
-  const totalReinf = students.filter((s) => s.track === 'renforcement').length;
-
-  const activeStudents = useMemo(() => {
-    if (!activeClass) return [];
-    return students.filter((s) => s.class_id === activeClass.id);
-  }, [students, activeClass]);
-
-  const activeCourse = activeStudents.filter((s) => s.track !== 'renforcement').length;
-  const activeReinf = activeStudents.filter((s) => s.track === 'renforcement').length;
-
+  const activeStudents = useMemo(
+    () => (activeClass ? students.filter((s) => s.class_id === activeClass.id) : []),
+    [activeClass, students],
+  );
+  const activeCourse = useMemo(
+    () => activeStudents.filter((s) => s.track !== 'renforcement').length,
+    [activeStudents],
+  );
+  const activeReinf = useMemo(
+    () => activeStudents.filter((s) => s.track === 'renforcement').length,
+    [activeStudents],
+  );
   const filteredRoster = useMemo(() => {
-    return activeStudents.filter((s) => {
-      const itemTrack = s.track === 'renforcement' ? 'renforcement' : 'ecole';
-      return trackFilter === 'all' || itemTrack === trackFilter;
-    });
+    if (trackFilter === 'all') return activeStudents;
+    return activeStudents.filter((s) =>
+      trackFilter === 'renforcement' ? s.track === 'renforcement' : s.track !== 'renforcement',
+    );
   }, [activeStudents, trackFilter]);
 
-  const handleCreateClass = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
-    event.preventDefault();
-    if (newClassName.trim().length < 2) {
-      setClassError('Nom de classe trop court.');
+  const handleCreateClass = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    const clean = newClassName.trim();
+    if (!clean) {
+      setClassError('Indiquez le nom de la classe.');
       return;
     }
     setClassBusy(true);
     setClassError(null);
     try {
-      const createdCls = await createClassInDb(newClassName, newClassLevel);
+      const created = await createClassInDb(clean, newClassLevel);
       setCreatingClass(false);
-      setNewClassName('');
-      onSelectClass(createdCls.id);
       onClassesChanged();
+      onSelectClass(created.id);
     } catch {
-      setClassError('Impossible de créer la classe.');
+      setClassError('La classe n’a pas pu être créée.');
     } finally {
       setClassBusy(false);
     }
   };
 
   const handleDeleteClass = async (): Promise<void> => {
-    if (!classToDelete || deleteBusy) return;
+    if (!classToDelete) return;
     setDeleteBusy(true);
-    await deleteClassFromDb(classToDelete.id);
-    setDeleteBusy(false);
-    setClassToDelete(null);
-    onSelectClass(null);
-    onClassesChanged();
+    try {
+      await deleteClassFromDb(classToDelete.id);
+      setClassToDelete(null);
+      onSelectClass(null);
+      onClassesChanged();
+    } finally {
+      setDeleteBusy(false);
+    }
   };
 
   const handleDeleteStudent = async (): Promise<void> => {
-    if (!studentToDelete || deleteBusy) return;
+    if (!studentToDelete) return;
     setDeleteBusy(true);
-    await deleteSchoolAccount(studentToDelete.id);
-    setDeleteBusy(false);
-    setStudentToDelete(null);
-    onDeleted();
+    try {
+      await deleteSchoolAccount(studentToDelete.id);
+      setStudentToDelete(null);
+      onDeleted();
+    } finally {
+      setDeleteBusy(false);
+    }
   };
 
   return (
     <>
       <PageHeader
         title="Classes"
-        subtitle={`${classes.length} classe${classes.length > 1 ? 's' : ''} · ${totalCourse} en cours · ${totalReinf} en renforcement`}
         action={
           <button className="btn btn-primary" type="button" onClick={() => { setClassError(null); setNewClassName(''); setCreatingClass(true); }}>
             <Plus size={15} /> Nouvelle classe
@@ -1394,7 +1461,7 @@ function ClassesScreen({
       />
 
       {classes.length === 0 ? (
-        <EmptyState icon={<IconOpenBook size={24} />} title="Aucune classe" hint="Créez une première classe pour organiser les élèves." />
+        <EmptyState icon={<IconOpenBook size={24} />} title="Aucune classe" />
       ) : (
         <>
           <div className="classes-grid">
@@ -1595,58 +1662,6 @@ function ClassesScreen({
   );
 }
 
-function ReinforcementToggle({ teacher }: { teacher: Profile }) {
-  const [allowed, setAllowed] = useState(teacher.can_add_reinforcement === true);
-  const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-
-  const toggle = async (): Promise<void> => {
-    if (!confirming) {
-      setConfirming(true);
-      return;
-    }
-    setBusy(true);
-    try {
-      await updateDoc(doc(db, 'profiles', teacher.id), {
-        can_add_reinforcement: !allowed,
-        updated_at: serverTimestamp(),
-      });
-      setAllowed(!allowed);
-      setConfirming(false);
-    } catch {
-      setConfirming(false);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <button
-      type="button"
-      className="btn btn-small"
-      disabled={busy}
-      onClick={() => void toggle()}
-      title={confirming ? 'Cliquez encore une fois pour confirmer' : undefined}
-    >
-      {busy ? '…' : confirming ? 'Confirmer ?' : allowed ? 'Autorisé' : 'Non autorisé'}
-    </button>
-  );
-}
-
-function TeacherClassList({ teacherId, classNameOf }: { teacherId: string; classNameOf: (id: string | null) => string }) {
-  const [names, setNames] = useState<string[] | null>(null);
-  useEffect(() => {
-    void (async () => {
-      const ids = await fetchTeacherAssignments(teacherId);
-      setNames(ids.map((id) => classNameOf(id)));
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [teacherId]);
-  if (!names) return <span className="muted">…</span>;
-  if (names.length === 0) return <Badge tone="amber">Aucune classe</Badge>;
-  return <span>{names.join(' · ')}</span>;
-}
-
 function RequestsScreen({ requests, nextStudentSeq, classNameOf, onApproved, onReload }: {
   requests: StudentRequest[];
   nextStudentSeq: number;
@@ -1696,9 +1711,9 @@ function RequestsScreen({ requests, nextStudentSeq, classNameOf, onApproved, onR
 
   return (
     <>
-      <PageHeader title="Demandes élèves" subtitle="Validation des nouvelles inscriptions proposées" />
+      <PageHeader title="Demandes" />
       {requests.length === 0 ? (
-        <EmptyState icon={<IconInbox size={24} />} title="Aucune demande en attente" />
+        <EmptyState icon={<IconInbox size={24} />} title="Aucune demande" />
       ) : (
         <div className="panel table-wrap">
           <table>
@@ -1824,7 +1839,7 @@ function TrackChoiceCards({
   onChange: (next: Track) => void;
 }) {
   return (
-    <div className="track-choice-grid" role="radiogroup" aria-label="Voie de formation">
+    <div className="track-choice-grid" role="radiogroup" aria-label="Voie">
       <button
         type="button"
         role="radio"
@@ -1833,10 +1848,9 @@ function TrackChoiceCards({
         onClick={() => onChange('ecole')}
       >
         <div className="track-choice-top">
-          <strong>En cours (École)</strong>
+          <strong>En cours</strong>
           {value === 'ecole' && <Check size={15} />}
         </div>
-        <small>Scolarité principale dans la classe</small>
       </button>
       <button
         type="button"
@@ -1849,8 +1863,108 @@ function TrackChoiceCards({
           <strong>En renforcement</strong>
           {value === 'renforcement' && <Check size={15} />}
         </div>
-        <small>Séances de soutien et perfectionnement</small>
       </button>
+    </div>
+  );
+}
+
+function SubjectPicker({
+  subjects,
+  value,
+  onChange,
+  onSubjectAdded,
+  disabled = false,
+}: {
+  subjects: Subject[];
+  value: string;
+  onChange: (subjectName: string) => void;
+  onSubjectAdded: (subject: Subject) => void;
+  disabled?: boolean;
+}) {
+  const [adding, setAdding] = useState(subjects.length === 0);
+  const [draft, setDraft] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const create = async (): Promise<void> => {
+    const clean = draft.trim().replace(/\s+/g, ' ');
+    if (clean.length < 2) {
+      setError('Nom trop court.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const saved = await createSubjectInDb(clean);
+      onSubjectAdded(saved);
+      onChange(saved.name);
+      setDraft('');
+      setAdding(false);
+    } catch {
+      setError('Enregistrement impossible.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="subject-picker">
+      <div className="subject-grid">
+        {subjects.map((item) => {
+          const active = value === item.name;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              disabled={disabled || busy}
+              className={active ? 'subject-tile on' : 'subject-tile'}
+              onClick={() => onChange(active ? '' : item.name)}
+            >
+              <span>{item.name}</span>
+              {active && <Check size={14} />}
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          disabled={disabled || busy}
+          className="subject-tile subject-add-tile"
+          onClick={() => {
+            setError(null);
+            setAdding((cur) => !cur);
+          }}
+        >
+          <Plus size={14} />
+          <span>Ajouter une matière</span>
+        </button>
+      </div>
+
+      {adding && (
+        <div className="subject-inline-create">
+          <input
+            value={draft}
+            disabled={busy}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                void create();
+              }
+            }}
+            placeholder="Ex. Mathématiques, Physique-Chimie…"
+            aria-label="Nouvelle matière"
+          />
+          <button
+            type="button"
+            className="btn btn-primary btn-small"
+            disabled={busy || draft.trim().length < 2}
+            onClick={() => void create()}
+          >
+            {busy ? '…' : 'Ajouter'}
+          </button>
+        </div>
+      )}
+      {error && <div className="form-error">{error}</div>}
     </div>
   );
 }
@@ -1858,6 +1972,8 @@ function TrackChoiceCards({
 function AccountForm({
   classes,
   students,
+  subjects,
+  onSubjectAdded,
   nextStudentSeq,
   nextTeacherSeq,
   open,
@@ -1868,6 +1984,8 @@ function AccountForm({
 }: {
   classes: ClassInfo[];
   students: Profile[];
+  subjects: Subject[];
+  onSubjectAdded: (subject: Subject) => void;
   nextStudentSeq: number;
   nextTeacherSeq: number;
   open: boolean;
@@ -1878,10 +1996,11 @@ function AccountForm({
 }) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [fullName, setFullName] = useState('');
-  const [initialPassword, setInitialPassword] = useState(DEFAULT_SCHOOL_PASSWORD);
+  const [initialPassword, setInitialPassword] = useState(() => generateUniquePassword());
   const [role, setRole] = useState<'student' | 'teacher'>('student');
   const [track, setTrack] = useState<Track>('ecole');
   const [classId, setClassId] = useState('');
+  const [subject, setSubject] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -1889,10 +2008,11 @@ function AccountForm({
     if (open) {
       setStep(1);
       setFullName('');
-      setInitialPassword(DEFAULT_SCHOOL_PASSWORD);
+      setInitialPassword(generateUniquePassword());
       setRole('student');
       setTrack(defaultTrack ?? 'ecole');
       setClassId(defaultClassId ?? '');
+      setSubject('');
       setError(null);
     }
   }, [open, defaultClassId, defaultTrack]);
@@ -1901,7 +2021,7 @@ function AccountForm({
 
   const submit = async (): Promise<void> => {
     if (initialPassword.trim().length < 4) {
-      setError('Le mot de passe doit contenir au moins 4 caractères.');
+      setError('4 caractères minimum.');
       return;
     }
     setBusy(true);
@@ -1913,11 +2033,12 @@ function AccountForm({
         password: initialPassword.trim(),
         classId: role === 'student' ? classId : null,
         track: role === 'student' ? track : null,
+        subject: role === 'teacher' ? (subject.trim() || null) : null,
         startSeq: role === 'student' ? nextStudentSeq : nextTeacherSeq,
       });
       onCreated(account.identifiant, account.password, fullName.trim());
     } catch {
-      setError('Le compte n’a pas pu être créé. Réessayez.');
+      setError('Création impossible.');
     } finally {
       setBusy(false);
     }
@@ -1933,13 +2054,13 @@ function AccountForm({
   const selectedClassName = classes.find((c) => c.id === classId)?.name ?? '';
 
   return (
-    <Modal title="Nouveau compte" wide={step >= 2 && role === 'student'} onClose={onClose}>
+    <Modal title="Nouveau compte" wide={step >= 2} onClose={onClose}>
       <div className="steps">
         {(role === 'student' ? [1, 2, 3] : [1, 2]).map((n) => (
           <span key={n} className={`step-dot${step >= n ? ' on' : ''}${step === n ? ' now' : ''}`} />
         ))}
         <span className="step-label">
-          {step === 1 ? 'Rôle' : step === 2 ? (role === 'student' ? 'Identité & Voie' : 'Identité') : 'Choix de la classe'}
+          {step === 1 ? 'Rôle' : step === 2 ? (role === 'student' ? 'Élève' : 'Professeur') : 'Classe'}
         </span>
       </div>
 
@@ -1954,7 +2075,6 @@ function AccountForm({
               <strong>Élève</strong>
               {role === 'student' && <Check size={15} />}
             </div>
-            <small>Suivi en cours ou en renforcement</small>
           </button>
           <button
             type="button"
@@ -1965,7 +2085,6 @@ function AccountForm({
               <strong>Professeur</strong>
               {role === 'teacher' && <Check size={15} />}
             </div>
-            <small>Cours, exercices et corrections</small>
           </button>
         </div>
       )}
@@ -1976,13 +2095,39 @@ function AccountForm({
             <Field label="Nom complet">
               <input required value={fullName} onChange={(event) => setFullName(event.target.value)} placeholder="Prénom et nom" autoFocus />
             </Field>
-            <Field label="Mot de passe initial" hint="modifiable ensuite">
-              <input required value={initialPassword} onChange={(event) => setInitialPassword(event.target.value)} placeholder={DEFAULT_SCHOOL_PASSWORD} />
+            <Field label="Mot de passe initial" hint="unique par compte">
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input
+                  required
+                  value={initialPassword}
+                  onChange={(event) => setInitialPassword(event.target.value)}
+                  spellCheck={false}
+                />
+                <button
+                  type="button"
+                  className="btn btn-small"
+                  onClick={() => setInitialPassword(generateUniquePassword())}
+                  aria-label="Générer un mot de passe"
+                  title="Générer un mot de passe"
+                >
+                  <RefreshCw size={14} />
+                </button>
+              </div>
             </Field>
           </div>
-          {role === 'student' && (
-            <Field label="Voie de formation">
+          {role === 'student' ? (
+            <Field label="Voie">
               <TrackChoiceCards value={track} onChange={setTrack} />
+            </Field>
+          ) : (
+            <Field label="Matière">
+              <SubjectPicker
+                subjects={subjects}
+                value={subject}
+                onChange={setSubject}
+                onSubjectAdded={onSubjectAdded}
+                disabled={busy}
+              />
             </Field>
           )}
         </>
@@ -2011,6 +2156,59 @@ function AccountForm({
         ) : (
           <button className="btn btn-primary" type="button" disabled={!canNext || busy} onClick={() => void submit()}>{busy ? 'Création…' : 'Créer'}</button>
         )}
+      </div>
+    </Modal>
+  );
+}
+
+function EditTeacherSubjectModal({
+  teacher,
+  subjects,
+  onSubjectAdded,
+  onClose,
+  onSaved,
+}: {
+  teacher: Profile;
+  subjects: Subject[];
+  onSubjectAdded: (subject: Subject) => void;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [subject, setSubject] = useState(teacher.subject ?? '');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const save = async (): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    try {
+      await updateDoc(doc(db, 'profiles', teacher.id), {
+        subject: subject.trim() || null,
+        updated_at: serverTimestamp(),
+      });
+      onSaved();
+    } catch {
+      setError('Enregistrement impossible.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title={`Matière · ${teacher.full_name}`} wide onClose={onClose}>
+      <SubjectPicker
+        subjects={subjects}
+        value={subject}
+        onChange={setSubject}
+        onSubjectAdded={onSubjectAdded}
+        disabled={busy}
+      />
+      {error && <div className="form-error">{error}</div>}
+      <div className="modal-actions">
+        <button className="btn" type="button" onClick={onClose} disabled={busy}>Annuler</button>
+        <button className="btn btn-primary" type="button" disabled={busy} onClick={() => void save()}>
+          {busy ? '…' : 'Enregistrer'}
+        </button>
       </div>
     </Modal>
   );
@@ -2049,18 +2247,18 @@ function EditStudentPlacementModal({
       });
       onSaved();
     } catch {
-      setError('La modification n’a pas pu être enregistrée.');
+      setError('Modification impossible.');
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <Modal title={`Classe et voie · ${profile.full_name}`} wide onClose={onClose}>
-      <Field label="Voie de formation">
+    <Modal title={`${profile.full_name}`} wide onClose={onClose}>
+      <Field label="Voie">
         <TrackChoiceCards value={track} onChange={setTrack} />
       </Field>
-      <Field label="Classe attribuée">
+      <Field label="Classe">
         <ClassGridPicker
           classes={classes}
           students={students}
@@ -2073,7 +2271,7 @@ function EditStudentPlacementModal({
       <div className="modal-actions">
         <button className="btn" type="button" onClick={onClose} disabled={busy}>Annuler</button>
         <button className="btn btn-primary" type="button" disabled={busy || !classId} onClick={() => void save()}>
-          {busy ? 'Enregistrement…' : 'Enregistrer'}
+          {busy ? '…' : 'Enregistrer'}
         </button>
       </div>
     </Modal>
@@ -2089,7 +2287,6 @@ function AssignClassesModal({ classes, students, teacher, onClose, onSaved }: {
 }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [loaded, setLoaded] = useState(false);
-  const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -2103,7 +2300,6 @@ function AssignClassesModal({ classes, students, teacher, onClose, onSaved }: {
 
   const toggle = (id: string): void => {
     if (busy) return;
-    setConfirming(false);
     setSelected((current) => {
       const next = new Set(current);
       if (next.has(id)) next.delete(id);
@@ -2112,11 +2308,11 @@ function AssignClassesModal({ classes, students, teacher, onClose, onSaved }: {
     });
   };
 
+  const selectedNames = classes
+    .filter((c) => selected.has(c.id))
+    .map((c) => c.name);
+
   const save = async (): Promise<void> => {
-    if (!confirming) {
-      setConfirming(true);
-      return;
-    }
     setBusy(true);
     setError(null);
     try {
@@ -2139,24 +2335,34 @@ function AssignClassesModal({ classes, students, teacher, onClose, onSaved }: {
       ]);
       onSaved();
     } catch {
-      setError('Les classes n’ont pas pu être enregistrées. Réessayez.');
+      setError('Enregistrement impossible.');
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <Modal title={`Classes · ${teacher.full_name}`} wide onClose={onClose}>
+    <Modal title={`Affilier une classe · ${teacher.full_name}`} wide onClose={onClose}>
       {!loaded ? (
         <p className="muted">Chargement…</p>
       ) : (
-        <ClassGridPicker
-          classes={classes}
-          students={students}
-          selectedIds={[...selected]}
-          onToggle={toggle}
-          disabled={busy}
-        />
+        <>
+          <ClassGridPicker
+            classes={classes}
+            students={students}
+            selectedIds={[...selected]}
+            onToggle={toggle}
+            disabled={busy}
+          />
+          <div className="selection-summary">
+            <span>
+              {selectedNames.length > 0
+                ? `${teacher.full_name} sera professeur de :`
+                : `Aucune classe affiliée à ${teacher.full_name}`}
+            </span>
+            {selectedNames.length > 0 && <strong>{selectedNames.join(', ')}</strong>}
+          </div>
+        </>
       )}
       {error && <div className="form-error">{error}</div>}
       <div className="modal-actions">
@@ -2167,7 +2373,7 @@ function AssignClassesModal({ classes, students, teacher, onClose, onSaved }: {
           disabled={busy || !loaded}
           onClick={() => void save()}
         >
-          {busy ? '…' : confirming ? 'Confirmer' : 'Enregistrer'}
+          {busy ? '…' : 'Enregistrer'}
         </button>
       </div>
     </Modal>
@@ -2214,7 +2420,7 @@ function AdminAnnouncements({ announcements, authorId, onCreated, onDelete }: {
 
   return (
     <>
-      <PageHeader title="Annonces" subtitle="Publications visibles dans les espaces professeurs et élèves" />
+      <PageHeader title="Annonces" />
       <section className="panel">
         <h2>Nouvelle annonce</h2>
         <form onSubmit={submit}>
@@ -2306,64 +2512,105 @@ function ChangeAccountPasswordModal({ profile, onClose }: {
   profile: Profile;
   onClose: () => void;
 }) {
+  const displayId = profile.identifiant ?? identifierOf(profile.email);
   const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(true);
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
+  const [savedPassword, setSavedPassword] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const submit = async (): Promise<void> => {
     setError(null);
-    if (newPassword.length < 4) {
+    const clean = newPassword.trim();
+    if (clean.length < 4) {
       setError('4 caractères minimum.');
       return;
     }
-    if (newPassword !== confirmPassword) {
-      setError('Les mots de passe diffèrent.');
-      return;
-    }
     setBusy(true);
-    const message = await setAccountPassword(profile, newPassword);
+    const message = await setAccountPassword(profile, clean);
     setBusy(false);
     if (message) {
       setError(message);
       return;
     }
-    setSaved(true);
+    setCopied(false);
+    setSavedPassword(clean);
   };
 
   return (
-    <Modal title={`Mot de passe · ${profile.identifiant ?? identifierOf(profile.email)}`} onClose={onClose}>
+    <Modal title={`Mot de passe · ${displayId}`} onClose={onClose}>
       <p className="modal-sub">{profile.full_name}</p>
-      {saved ? (
+      {savedPassword ? (
         <>
-          <div className="form-success" role="status">Mot de passe mis à jour.</div>
+          <div className="form-success" role="status">Nouveau mot de passe enregistré.</div>
+          <div className="cred-box" style={{ marginTop: 12 }}>
+            <div><small>IDENTIFIANT</small><strong>{displayId}</strong></div>
+            <div><small>NOUVEAU MOT DE PASSE</small><strong>{savedPassword}</strong></div>
+          </div>
           <div className="modal-actions">
+            <button
+              className="btn"
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(`Identifiant : ${displayId}\nMot de passe : ${savedPassword}`).catch(() => undefined);
+                setCopied(true);
+              }}
+            >
+              {copied ? <Check size={15} /> : <Copy size={15} />}
+              {copied ? 'Copié' : 'Copier'}
+            </button>
             <button className="btn btn-primary" type="button" onClick={onClose}>Terminé</button>
           </div>
         </>
       ) : (
         <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+          <p className="modal-sub" style={{ marginBottom: 12 }}>
+            L’ancien mot de passe reste chiffré et illisible. Définissez un nouveau mot de passe en cas d’oubli.
+          </p>
           <Field label="Nouveau mot de passe">
-            <input
-              required
-              type="password"
-              value={newPassword}
-              onChange={(event) => setNewPassword(event.target.value)}
-              placeholder="••••••••"
-              autoComplete="new-password"
-              autoFocus
-            />
-          </Field>
-          <Field label="Confirmation">
-            <input
-              required
-              type="password"
-              value={confirmPassword}
-              onChange={(event) => setConfirmPassword(event.target.value)}
-              placeholder="••••••••"
-              autoComplete="new-password"
-            />
+            <div style={{ display: 'flex', gap: 6 }}>
+              <div style={{ position: 'relative', flex: 1 }}>
+                <input
+                  required
+                  type={showPassword ? 'text' : 'password'}
+                  value={newPassword}
+                  onChange={(event) => setNewPassword(event.target.value)}
+                  autoComplete="new-password"
+                  spellCheck={false}
+                  autoFocus
+                  style={{ width: '100%', paddingRight: 38 }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                  style={{
+                    position: 'absolute',
+                    right: 4,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    width: 28,
+                    height: 28,
+                    display: 'inline-grid',
+                    placeItems: 'center',
+                    color: 'var(--muted)',
+                  }}
+                >
+                  {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
+              <button
+                type="button"
+                className="btn btn-small"
+                onClick={() => {
+                  setNewPassword(generateUniquePassword());
+                  setShowPassword(true);
+                }}
+              >
+                <RefreshCw size={14} /> Générer
+              </button>
+            </div>
           </Field>
           {error && <div className="form-error">{error}</div>}
           <div className="modal-actions">

@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { onSnapshot } from 'firebase/firestore';
-import { FileText, MessagesSquare, Mic, Paperclip, Play, Send, Users, X } from 'lucide-react';
+import { Download, FileText, MessagesSquare, Mic, Paperclip, Pause, Play, Send, Trash2, Users, X } from 'lucide-react';
 import UserAvatar from '@/components/UserAvatar';
+import { ConfirmDialog } from '@/components/ui';
+import { blobToDataUrl, compressChatImageToWebp } from '@/lib/imageWebp';
 import { createSchoolFileUrl, uploadStaffAttachment } from '@/lib/storage';
 import { handleFirestoreError, OperationType } from '@/lib/firebase';
 import {
   GENERAL,
   conversationKey,
+  deleteStaffMessage,
   fetchStaff,
   fileLabel,
   formatClock,
@@ -24,7 +27,21 @@ import {
 } from '@/lib/chat';
 import type { Profile } from '@/types';
 
-const ACCEPTED = '.pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.mp4';
+const ACCEPTED = 'image/*,video/*,audio/*,.pdf,.doc,.docx';
+const MAX_DIRECT_MEDIA_BYTES = 560 * 1024;
+const MAX_DIRECT_DATA_CHARS = 780_000;
+
+function isImageMessage(msg: ChatMessage): boolean {
+  if (msg.mimeType?.startsWith('image/')) return true;
+  if (msg.path?.startsWith('data:image/')) return true;
+  return /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(msg.fileName ?? '');
+}
+
+function isVideoMessage(msg: ChatMessage): boolean {
+  if (msg.mimeType?.startsWith('video/')) return true;
+  if (msg.path?.startsWith('data:video/')) return true;
+  return /\.(mp4|webm|mov|m4v|ogg)$/i.test(msg.fileName ?? '');
+}
 
 export default function Messenger({
   profile,
@@ -41,9 +58,14 @@ export default function Messenger({
   const [chatOpen, setChatOpen] = useState(false);
   const [unread, setUnread] = useState<Record<string, number>>(() => loadUnread(profile.id));
   const [staffSearch, setStaffSearch] = useState('');
+  const [previewImage, setPreviewImage] = useState<{ src: string; name: string } | null>(null);
+  const [messageToDelete, setMessageToDelete] = useState<ChatMessage | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   const activeRef = useRef(active);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const pendingIdsRef = useRef<Set<string>>(new Set());
+  const deletedIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     setChatOpen(false);
@@ -71,6 +93,15 @@ export default function Messenger({
   useEffect(() => {
     saveUnread(profile.id, unread);
   }, [unread, profile.id]);
+
+  useEffect(() => {
+    if (!previewImage) return;
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape') setPreviewImage(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [previewImage]);
 
   /* ---------- Liste du personnel ---------- */
 
@@ -119,6 +150,7 @@ export default function Messenger({
               kind: (data.kind as ChatMessage['kind']) ?? 'text',
               text: typeof data.text === 'string' ? data.text : undefined,
               path: typeof data.path === 'string' ? data.path : undefined,
+              mimeType: typeof data.mimeType === 'string' ? data.mimeType : undefined,
               fileName: typeof data.fileName === 'string' ? data.fileName : undefined,
               duration: typeof data.duration === 'number' ? data.duration : undefined,
               at: Number(data.at ?? Date.now()),
@@ -126,12 +158,24 @@ export default function Messenger({
           })
           .reverse();
 
+        const incomingIds = new Set(incomingRows.map((row) => row.id));
+        const oldestIncomingAt = incomingRows.length >= 150 ? (incomingRows[0]?.at ?? 0) : 0;
+
         setMessages((current) => {
-          const existingIds = new Set(current.map((m) => m.id));
-          const merged = [...current];
+          const byId = new Map<string, ChatMessage>();
+          for (const existing of current) {
+            if (deletedIdsRef.current.has(existing.id)) continue;
+            const keepPending = pendingIdsRef.current.has(existing.id);
+            const keepOlderWindow = oldestIncomingAt > 0 && existing.at < oldestIncomingAt;
+            if (incomingIds.has(existing.id) || keepPending || keepOlderWindow) {
+              byId.set(existing.id, existing);
+            }
+          }
           for (const item of incomingRows) {
-            if (!existingIds.has(item.id)) {
-              merged.push(item);
+            if (deletedIdsRef.current.has(item.id)) continue;
+            const existed = byId.has(item.id);
+            byId.set(item.id, item);
+            if (!existed) {
               const conv =
                 item.from === profile.id
                   ? conversationKey(profile.id, item.to)
@@ -141,7 +185,7 @@ export default function Messenger({
               }
             }
           }
-          return merged.sort((a, b) => a.at - b.at);
+          return [...byId.values()].sort((a, b) => a.at - b.at);
         });
       },
       (error) => {
@@ -152,15 +196,56 @@ export default function Messenger({
     return unsubscribe;
   }, [people, profile.id]);
 
-  /* ---------- Envoi ---------- */
+  /* ---------- Envoi & suppression ---------- */
 
   const push = (msg: ChatMessage): void => {
-    void sendStaffMessage(msg).then((docId) => {
-      setMessages((current) => {
-        if (current.some((item) => item.id === docId || item.id === msg.id)) return current;
-        return [...current, { ...msg, id: docId }];
+    pendingIdsRef.current.add(msg.id);
+    setMessages((current) => (current.some((item) => item.id === msg.id) ? current : [...current, msg]));
+    void sendStaffMessage(msg)
+      .then((docId) => {
+        pendingIdsRef.current.delete(msg.id);
+        if (deletedIdsRef.current.has(msg.id)) {
+          deletedIdsRef.current.delete(msg.id);
+          void deleteStaffMessage(docId, msg.path).catch(() => undefined);
+          return;
+        }
+        setMessages((current) => {
+          const withoutTemp = current.filter((item) => item.id !== msg.id && item.id !== docId);
+          return [...withoutTemp, { ...msg, id: docId }].sort((a, b) => a.at - b.at);
+        });
+      })
+      .catch(() => {
+        pendingIdsRef.current.delete(msg.id);
+        setMessages((current) => current.filter((item) => item.id !== msg.id));
       });
-    });
+  };
+
+  const confirmDeleteMessage = async (): Promise<void> => {
+    const target = messageToDelete;
+    if (!target) return;
+    setDeleteBusy(true);
+    deletedIdsRef.current.add(target.id);
+    setMessages((current) => current.filter((item) => item.id !== target.id));
+
+    if (pendingIdsRef.current.has(target.id)) {
+      setMessageToDelete(null);
+      setDeleteBusy(false);
+      return;
+    }
+
+    try {
+      await deleteStaffMessage(target.id, target.path);
+    } catch {
+      deletedIdsRef.current.delete(target.id);
+      setMessages((current) =>
+        current.some((item) => item.id === target.id)
+          ? current
+          : [...current, target].sort((a, b) => a.at - b.at),
+      );
+    } finally {
+      setMessageToDelete(null);
+      setDeleteBusy(false);
+    }
   };
 
   const openConversation = (personId: string): void => {
@@ -200,6 +285,8 @@ export default function Messenger({
     if (!msg) return '';
     if (msg.kind === 'text') return msg.text ?? '';
     if (msg.kind === 'voice') return 'Message vocal';
+    if (isImageMessage(msg)) return 'Photo';
+    if (isVideoMessage(msg)) return 'Vidéo';
     return fileLabel(msg);
   };
 
@@ -230,12 +317,15 @@ export default function Messenger({
             </span>
             <span className="msgr-person-body">
               <strong>Canal général</strong>
-              <small>{previewOf(lastFor(GENERAL)) || 'Tout le personnel'}</small>
+              <small>{previewOf(lastFor(GENERAL)) || 'Personnel'}</small>
             </span>
             {unread[GENERAL] ? <span className="msgr-person-badge">{unread[GENERAL]}</span> : null}
           </button>
           {visibleColleagues.map((person) => {
             const conv = conversationKey(profile.id, person.id);
+            const fallbackRole = person.role === 'admin'
+              ? 'Administration'
+              : person.subject?.trim() || 'Professeur';
             return (
               <button
                 key={person.id}
@@ -247,7 +337,7 @@ export default function Messenger({
                 <UserAvatar profile={person} size={36} radius={8} />
                 <span className="msgr-person-body">
                   <strong>{person.full_name}</strong>
-                  <small>{previewOf(lastFor(conv)) || (person.role === 'admin' ? 'Administration' : 'Professeur')}</small>
+                  <small>{previewOf(lastFor(conv)) || fallbackRole}</small>
                 </span>
                 {unread[conv] ? <span className="msgr-person-badge">{unread[conv]}</span> : null}
               </button>
@@ -266,10 +356,63 @@ export default function Messenger({
           messages={conversationMessages}
           scrollRef={scrollRef}
           isGeneral={active === GENERAL}
+          onPreviewImage={(src, name) => setPreviewImage({ src, name })}
+          onRequestDelete={setMessageToDelete}
         />
 
         <Composer profile={profile} target={active} onSend={push} />
       </section>
+
+      {previewImage && (
+        <div
+          className="media-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label={previewImage.name}
+          onClick={() => setPreviewImage(null)}
+        >
+          <div className="media-lightbox-bar" onClick={(event) => event.stopPropagation()}>
+            <span>{previewImage.name}</span>
+            <div className="table-actions">
+              <a
+                className="icon-btn media-lightbox-btn"
+                href={previewImage.src}
+                download={previewImage.name}
+                aria-label="Télécharger"
+              >
+                <Download size={18} />
+              </a>
+              <button
+                type="button"
+                className="icon-btn media-lightbox-btn"
+                onClick={() => setPreviewImage(null)}
+                aria-label="Fermer"
+              >
+                <X size={20} />
+              </button>
+            </div>
+          </div>
+          <img
+            src={previewImage.src}
+            alt={previewImage.name}
+            className="media-lightbox-img"
+            onClick={(event) => event.stopPropagation()}
+          />
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={messageToDelete !== null}
+        title="Supprimer ce message ?"
+        message="Ce message sera retiré de la conversation pour tout le monde."
+        confirmLabel="Supprimer"
+        danger
+        busy={deleteBusy}
+        onConfirm={() => void confirmDeleteMessage()}
+        onClose={() => {
+          if (!deleteBusy) setMessageToDelete(null);
+        }}
+      />
     </div>
   );
 }
@@ -282,12 +425,16 @@ function MessageStream({
   messages,
   scrollRef,
   isGeneral,
+  onPreviewImage,
+  onRequestDelete,
 }: {
   profile: Profile;
   people: Profile[];
   messages: ChatMessage[];
   scrollRef: RefObject<HTMLDivElement>;
   isGeneral: boolean;
+  onPreviewImage: (src: string, name: string) => void;
+  onRequestDelete: (msg: ChatMessage) => void;
 }) {
   const rows: ReactNode[] = [];
   let lastDay = '';
@@ -307,14 +454,18 @@ function MessageStream({
       role: 'teacher' as const,
       avatar: null,
     };
+    const mine = msg.from === profile.id;
     rows.push(
       <BubbleRow
         key={msg.id}
         msg={msg}
         senderProfile={senderProfile}
-        mine={msg.from === profile.id}
+        mine={mine}
+        canDelete={mine || profile.role === 'admin'}
         grouped={grouped}
-        showSender={isGeneral && msg.from !== profile.id}
+        showSender={isGeneral && !mine}
+        onPreviewImage={onPreviewImage}
+        onDelete={() => onRequestDelete(msg)}
       />,
     );
   });
@@ -333,46 +484,135 @@ function BubbleRow({
   msg,
   senderProfile,
   mine,
+  canDelete,
   grouped,
   showSender,
+  onPreviewImage,
+  onDelete,
 }: {
   msg: ChatMessage;
   senderProfile: Pick<Profile, 'id' | 'full_name' | 'role' | 'avatar'>;
   mine: boolean;
+  canDelete: boolean;
   grouped: boolean;
   showSender: boolean;
+  onPreviewImage: (src: string, name: string) => void;
+  onDelete: () => void;
 }) {
+  const mediaOnly = msg.kind === 'file' && (isImageMessage(msg) || isVideoMessage(msg));
+
   return (
     <div className={`bubble-row${mine ? ' bubble-row-me' : ''}`} style={grouped ? { marginTop: 8 } : undefined}>
       {!mine && showSender ? (
         <UserAvatar profile={senderProfile} size={26} radius={6} />
       ) : null}
       <div className="bubble">
-        <div className="bubble-body">
-          {showSender ? <span className="bubble-sender">{msg.name}</span> : null}
+        <div className={`bubble-body${mediaOnly ? ' bubble-body-media' : ''}`}>
+          {showSender ? <span className={`bubble-sender${mediaOnly ? ' bubble-sender-media' : ''}`}>{msg.name}</span> : null}
           {msg.kind === 'text' && <span>{msg.text}</span>}
-          {msg.kind === 'file' && <FileBubble msg={msg} />}
+          {msg.kind === 'file' && <FileBubble msg={msg} onPreviewImage={onPreviewImage} />}
           {msg.kind === 'voice' && <VoiceBubble msg={msg} />}
         </div>
-        <span className="bubble-meta">{formatClock(msg.at)}</span>
+        <span className="bubble-meta">
+          <span>{formatClock(msg.at)}</span>
+          {canDelete && (
+            <button
+              type="button"
+              className="bubble-delete-btn"
+              onClick={onDelete}
+              title="Supprimer ce message"
+              aria-label="Supprimer ce message"
+            >
+              <Trash2 size={12} />
+            </button>
+          )}
+        </span>
       </div>
     </div>
   );
 }
 
-function FileBubble({ msg }: { msg: ChatMessage }) {
+function useResolvedMediaUrl(path?: string): string | null {
+  const direct = path && (path.startsWith('data:') || path.startsWith('http://') || path.startsWith('https://'))
+    ? path
+    : null;
+  const [resolved, setResolved] = useState<string | null>(direct);
+
+  useEffect(() => {
+    if (direct) {
+      setResolved(direct);
+      return;
+    }
+    if (!path) {
+      setResolved(null);
+      return;
+    }
+    let alive = true;
+    void createSchoolFileUrl(path).then((url) => {
+      if (alive) setResolved(url);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [path, direct]);
+
+  return direct ?? resolved;
+}
+
+function FileBubble({
+  msg,
+  onPreviewImage,
+}: {
+  msg: ChatMessage;
+  onPreviewImage: (src: string, name: string) => void;
+}) {
+  const url = useResolvedMediaUrl(msg.path);
+  const image = isImageMessage(msg);
+  const video = !image && isVideoMessage(msg);
+
+  if (image) {
+    if (!url) {
+      return <div className="bubble-media-loading">Chargement de l’image…</div>;
+    }
+    return (
+      <button
+        type="button"
+        className="bubble-media-btn"
+        onClick={() => onPreviewImage(url, msg.fileName ?? 'Image')}
+        aria-label="Agrandir l’image"
+      >
+        <img className="bubble-media-img" src={url} alt={msg.fileName ?? 'Image'} />
+      </button>
+    );
+  }
+
+  if (video) {
+    if (!url) {
+      return <div className="bubble-media-loading">Chargement de la vidéo…</div>;
+    }
+    return (
+      <div className="bubble-media-video-wrap">
+        <video className="bubble-media-video" src={url} controls playsInline preload="metadata" />
+      </div>
+    );
+  }
+
   const open = async (): Promise<void> => {
     if (!msg.path) return;
-    const url = await createSchoolFileUrl(msg.path);
-    if (!url) return;
+    const resolved = url ?? (await createSchoolFileUrl(msg.path));
+    if (!resolved) return;
     const link = document.createElement('a');
-    link.href = url;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
+    link.href = resolved;
+    link.download = msg.fileName ?? 'fichier';
+    if (!resolved.startsWith('data:')) {
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+    }
     document.body.appendChild(link);
     link.click();
     link.remove();
   };
+
   return (
     <button className="bubble-attach-file" type="button" onClick={() => void open()}>
       <FileText size={15} />
@@ -382,31 +622,150 @@ function FileBubble({ msg }: { msg: ChatMessage }) {
 }
 
 function VoiceBubble({ msg }: { msg: ChatMessage }) {
-  const [url, setUrl] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const url = useResolvedMediaUrl(msg.path);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState<number>(msg.duration ?? 0);
 
-  const prepare = async (): Promise<void> => {
-    if (url || busy || !msg.path) return;
-    setBusy(true);
-    const signed = await createSchoolFileUrl(msg.path);
-    setBusy(false);
-    if (signed) setUrl(signed);
+  const total = duration > 0 ? duration : (msg.duration ?? 0);
+  const progress = total > 0 ? Math.min(100, (currentTime / total) * 100) : 0;
+
+  const togglePlay = (): void => {
+    const audio = audioRef.current;
+    if (!audio || !url) return;
+    if (playing) {
+      audio.pause();
+      return;
+    }
+    void audio.play().catch(() => setPlaying(false));
+  };
+
+  const seek = (event: ChangeEvent<HTMLInputElement>): void => {
+    const audio = audioRef.current;
+    if (!audio || total <= 0) return;
+    const ratio = Number(event.target.value) / 100;
+    const nextTime = ratio * total;
+    audio.currentTime = nextTime;
+    setCurrentTime(nextTime);
   };
 
   return (
-    <div className="bubble-audio">
-      {url ? (
-        <audio controls preload="none" src={url} aria-label="Message vocal" />
-      ) : (
-        <button className="btn btn-small" type="button" disabled={busy} onClick={() => void prepare()}>
-          {busy ? '…' : <><Play size={13} /> {formatDuration(msg.duration ?? 0)}</>}
-        </button>
+    <div className="bubble-voice">
+      {url && (
+        <audio
+          ref={audioRef}
+          src={url}
+          preload="metadata"
+          onLoadedMetadata={(event) => {
+            const d = event.currentTarget.duration;
+            if (Number.isFinite(d) && d > 0) setDuration(d);
+          }}
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onError={() => setPlaying(false)}
+          onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+          onEnded={() => {
+            setPlaying(false);
+            setCurrentTime(0);
+          }}
+        />
       )}
+      <button
+        type="button"
+        className="bubble-voice-btn"
+        disabled={!url}
+        onClick={togglePlay}
+        aria-label={playing ? 'Mettre en pause' : 'Écouter le vocal'}
+      >
+        {playing ? <Pause size={15} /> : <Play size={15} />}
+      </button>
+      <div className="bubble-voice-track">
+        <div className="bubble-voice-bar">
+          <span className="bubble-voice-fill" style={{ width: `${progress}%` }} />
+          <input
+            type="range"
+            min={0}
+            max={100}
+            value={progress}
+            disabled={!url || total <= 0}
+            onChange={seek}
+            aria-label="Position de lecture"
+          />
+        </div>
+        <span className="bubble-voice-time">
+          {formatDuration(playing || currentTime > 0 ? currentTime : total)}
+        </span>
+      </div>
     </div>
   );
 }
 
 /* ---------- Barre de saisie ---------- */
+
+function readAudioDuration(url: string): Promise<number> {
+  return new Promise((resolve) => {
+    const audio = new Audio();
+    const done = (secs: number) => {
+      audio.removeAttribute('src');
+      resolve(secs);
+    };
+    const timer = window.setTimeout(() => done(1), 1500);
+    audio.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      const d = audio.duration;
+      done(Number.isFinite(d) && d > 0 ? Math.max(1, Math.round(d)) : 1);
+    };
+    audio.onerror = () => {
+      window.clearTimeout(timer);
+      done(1);
+    };
+    audio.src = url;
+  });
+}
+
+function formatMicError(err: unknown): string {
+  const name = err instanceof DOMException ? err.name : err instanceof Error ? err.name : '';
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+    return 'Micro bloqué : autorisez l’accès au micro dans votre navigateur.';
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+    return 'Aucun microphone détecté sur cet appareil.';
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError') {
+    return 'Le microphone est déjà utilisé par une autre application.';
+  }
+  return 'Micro inaccessible sur cet appareil.';
+}
+
+function createAudioRecorder(stream: MediaStream): { recorder: MediaRecorder; mimeType?: string } {
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/ogg;codecs=opus',
+    'audio/mp4',
+  ];
+  const mimeType =
+    typeof MediaRecorder.isTypeSupported === 'function'
+      ? candidates.find((type) => MediaRecorder.isTypeSupported(type))
+      : undefined;
+
+  const attempts: Array<MediaRecorderOptions | undefined> = [
+    mimeType ? { mimeType, audioBitsPerSecond: 24000 } : { audioBitsPerSecond: 24000 },
+    mimeType ? { mimeType } : undefined,
+    undefined,
+  ];
+  let lastError: unknown;
+  for (const options of attempts) {
+    try {
+      const recorder = options ? new MediaRecorder(stream, options) : new MediaRecorder(stream);
+      return { recorder, mimeType: recorder.mimeType || mimeType };
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('MediaRecorder non pris en charge');
+}
 
 function Composer({
   profile,
@@ -419,6 +778,7 @@ function Composer({
 }) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [audioFallback, setAudioFallback] = useState(false);
   const [busy, setBusy] = useState(false);
   const [recording, setRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
@@ -431,6 +791,7 @@ function Composer({
   const streamRef = useRef<MediaStream | null>(null);
   const cancelledRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const audioInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     return () => {
@@ -449,6 +810,8 @@ function Composer({
   const sendText = (): void => {
     const value = text.trim();
     if (!value) return;
+    setError(null);
+    setAudioFallback(false);
     onSend({
       id: newId(),
       from: profile.id,
@@ -469,30 +832,88 @@ function Composer({
     }
   };
 
-  const pickFile = (event: React.ChangeEvent<HTMLInputElement>): void => {
-    const file = event.target.files?.[0] ?? null;
-    event.target.value = '';
-    if (!file || busy) return;
+  const handlePickedFile = (file: File): void => {
+    if (busy) return;
     setBusy(true);
     setError(null);
+    setAudioFallback(false);
+
     void (async () => {
-      const uploaded = await uploadStaffAttachment(file, profile.id, file.name);
-      setBusy(false);
-      if (uploaded.error || !uploaded.path) {
-        setError(uploaded.error ?? 'Fichier non envoyé.');
-        return;
+      try {
+        if (file.type.startsWith('image/')) {
+          const compressed = await compressChatImageToWebp(file);
+          onSend({
+            id: newId(),
+            from: profile.id,
+            name: profile.full_name,
+            to: target,
+            kind: 'file',
+            path: compressed.dataUrl,
+            mimeType: compressed.mimeType,
+            fileName: file.name,
+            at: Date.now(),
+          });
+          return;
+        }
+
+        const isAudio =
+          file.type.startsWith('audio/') || /\.(mp3|m4a|wav|aac|opus)$/i.test(file.name);
+
+        if (file.size <= MAX_DIRECT_MEDIA_BYTES) {
+          const dataUrl = await blobToDataUrl(file);
+          if (dataUrl.length <= MAX_DIRECT_DATA_CHARS) {
+            const duration = isAudio ? await readAudioDuration(dataUrl) : undefined;
+            onSend({
+              id: newId(),
+              from: profile.id,
+              name: profile.full_name,
+              to: target,
+              kind: isAudio ? 'voice' : 'file',
+              path: dataUrl,
+              mimeType: file.type || undefined,
+              fileName: isAudio ? undefined : file.name,
+              duration,
+              at: Date.now(),
+            });
+            return;
+          }
+        }
+
+        const uploaded = await uploadStaffAttachment(file, profile.id, file.name);
+        if (uploaded.error || !uploaded.path) {
+          setError(
+            file.type.startsWith('video/')
+              ? 'Vidéo trop volumineuse (550 Ko max en envoi direct).'
+              : isAudio
+                ? 'Audio trop volumineux (550 Ko max en envoi direct).'
+                : 'Fichier trop volumineux (550 Ko max en envoi direct).',
+          );
+          return;
+        }
+        onSend({
+          id: newId(),
+          from: profile.id,
+          name: profile.full_name,
+          to: target,
+          kind: isAudio ? 'voice' : 'file',
+          path: uploaded.path,
+          mimeType: file.type || undefined,
+          fileName: isAudio ? undefined : file.name,
+          duration: isAudio ? 1 : undefined,
+          at: Date.now(),
+        });
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Envoi impossible.');
+      } finally {
+        setBusy(false);
       }
-      onSend({
-        id: newId(),
-        from: profile.id,
-        name: profile.full_name,
-        to: target,
-        kind: 'file',
-        path: uploaded.path,
-        fileName: file.name,
-        at: Date.now(),
-      });
     })();
+  };
+
+  const pickFile = (event: ChangeEvent<HTMLInputElement>): void => {
+    const file = event.target.files?.[0] ?? null;
+    event.target.value = '';
+    if (file) handlePickedFile(file);
   };
 
   /* ---------- Vocal ---------- */
@@ -500,22 +921,41 @@ function Composer({
   const startRecording = (): void => {
     if (recording || busy) return;
     setError(null);
+    setAudioFallback(false);
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      setError('Micro non disponible.');
+      setError('Enregistrement direct indisponible sur ce navigateur.');
+      setAudioFallback(true);
       return;
     }
     cancelledRef.current = false;
     void (async () => {
+      let stream: MediaStream;
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        streamRef.current = stream;
-        const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
-        const mimeType = candidates.find((type) => MediaRecorder.isTypeSupported(type));
-        const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } catch (firstErr) {
+          if (firstErr instanceof DOMException && firstErr.name === 'OverconstrainedError') {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: {} });
+          } else {
+            throw firstErr;
+          }
+        }
+      } catch (err) {
+        setError(formatMicError(err));
+        setAudioFallback(true);
+        return;
+      }
+
+      streamRef.current = stream;
+      try {
+        const { recorder, mimeType } = createAudioRecorder(stream);
+
         recorderRef.current = recorder;
         chunksRef.current = [];
         recorder.ondataavailable = (event) => {
-          if (event.data.size > 0) chunksRef.current.push(event.data);
+          if (event.data && event.data.size > 0) {
+            chunksRef.current.push(event.data);
+          }
         };
         recorder.onstop = () => {
           const elapsed = (Date.now() - startedAtRef.current) / 1000;
@@ -524,55 +964,114 @@ function Composer({
           if (timerRef.current) window.clearInterval(timerRef.current);
           setRecording(false);
           setSeconds(0);
-          if (cancelledRef.current || elapsed < 0.8) return;
-          const blob = new Blob(chunksRef.current, { type: mimeType ?? 'audio/webm' });
+          if (cancelledRef.current) return;
+          if (elapsed < 0.4 || chunksRef.current.length === 0) {
+            setError('Enregistrement trop court.');
+            return;
+          }
+          const finalType = recorder.mimeType || mimeType || 'audio/webm';
+          const blob = new Blob(chunksRef.current, { type: finalType });
+          if (blob.size === 0) {
+            setError('Audio vide.');
+            return;
+          }
+
           setBusy(true);
           void (async () => {
-            const extension = (mimeType ?? 'audio/webm').includes('mp4') ? 'mp4' : 'webm';
-            const uploaded = await uploadStaffAttachment(blob, profile.id, `vocal-${Date.now()}.${extension}`);
-            setBusy(false);
-            if (uploaded.error || !uploaded.path) {
-              setError(uploaded.error ?? 'Vocal non envoyé.');
-              return;
+            try {
+              if (blob.size <= MAX_DIRECT_MEDIA_BYTES) {
+                const dataUrl = await blobToDataUrl(blob);
+                if (dataUrl.length <= MAX_DIRECT_DATA_CHARS) {
+                  onSend({
+                    id: newId(),
+                    from: profile.id,
+                    name: profile.full_name,
+                    to: target,
+                    kind: 'voice',
+                    path: dataUrl,
+                    mimeType: finalType,
+                    duration: Math.max(1, Math.round(elapsed)),
+                    at: Date.now(),
+                  });
+                  return;
+                }
+              }
+
+              const extension = finalType.includes('mp4') ? 'mp4' : finalType.includes('ogg') ? 'ogg' : 'webm';
+              const uploaded = await uploadStaffAttachment(blob, profile.id, `vocal-${Date.now()}.${extension}`);
+              if (uploaded.error || !uploaded.path) {
+                setError('Vocal trop long (60 s max).');
+                return;
+              }
+              onSend({
+                id: newId(),
+                from: profile.id,
+                name: profile.full_name,
+                to: target,
+                kind: 'voice',
+                path: uploaded.path,
+                mimeType: finalType,
+                duration: Math.max(1, Math.round(elapsed)),
+                at: Date.now(),
+              });
+            } catch {
+              setError('Vocal non envoyé.');
+            } finally {
+              setBusy(false);
             }
-            onSend({
-              id: newId(),
-              from: profile.id,
-              name: profile.full_name,
-              to: target,
-              kind: 'voice',
-              path: uploaded.path,
-              duration: elapsed,
-              at: Date.now(),
-            });
           })();
         };
+
         startedAtRef.current = Date.now();
         setSeconds(0);
         setRecording(true);
-        recorder.start(400);
+        try {
+          recorder.start(250);
+        } catch {
+          recorder.start();
+        }
         timerRef.current = window.setInterval(() => {
           const elapsed = (Date.now() - startedAtRef.current) / 1000;
           setSeconds(elapsed);
-          if (elapsed >= 120) stopRecording(false);
+          if (elapsed >= 60) stopRecording(false);
         }, 250);
       } catch {
-        setError('Micro inaccessible.');
+        stream.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+        setRecording(false);
+        setError('Enregistrement vocal impossible sur ce navigateur.');
+        setAudioFallback(true);
       }
     })();
   };
 
   const stopRecording = (cancel: boolean): void => {
     cancelledRef.current = cancel;
-    recorderRef.current?.stop();
+    const rec = recorderRef.current;
     recorderRef.current = null;
+    if (rec && rec.state !== 'inactive') {
+      rec.stop();
+    }
   };
 
   const canSend = text.trim().length > 0;
 
   return (
     <>
-      {error && <div className="msgr-typing" role="alert">{error}</div>}
+      {error && (
+        <div className="msgr-typing" role="alert">
+          <span>{error}</span>
+          {audioFallback && (
+            <button
+              type="button"
+              className="msgr-typing-action"
+              onClick={() => audioInputRef.current?.click()}
+            >
+              Importer un audio
+            </button>
+          )}
+        </div>
+      )}
       <div className="msgr-inputbar">
         {recording ? (
           <div className="msgr-recording" aria-live="polite">
@@ -606,6 +1105,17 @@ function Composer({
           onChange={pickFile}
         />
 
+        <input
+          ref={audioInputRef}
+          type="file"
+          accept="audio/*"
+          capture="user"
+          hidden
+          tabIndex={-1}
+          aria-hidden="true"
+          onChange={pickFile}
+        />
+
         {recording ? (
           <>
             <button className="icon-btn" type="button" onClick={() => stopRecording(true)} aria-label="Annuler le vocal">
@@ -626,7 +1136,7 @@ function Composer({
               type="button"
               disabled={busy}
               onClick={() => fileInputRef.current?.click()}
-              aria-label="Joindre un fichier"
+              aria-label="Joindre une photo, vidéo, audio ou document"
             >
               <Paperclip size={19} />
             </button>

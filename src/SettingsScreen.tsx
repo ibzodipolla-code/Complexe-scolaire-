@@ -7,7 +7,7 @@ import { isWebpAvatar } from '@/lib/avatars';
 import { changePassword, signOut, updateOwnAvatar, updateOwnFullName } from '@/lib/auth';
 import { compressImageToWebp } from '@/lib/imageWebp';
 import { useSettings, type AccentChoice, type ThemeChoice } from '@/lib/settings';
-import type { Profile } from '@/types';
+import { displayIdentifier, type Profile } from '@/types';
 
 const THEMES: { value: ThemeChoice; label: string }[] = [
   { value: 'light', label: 'Clair' },
@@ -29,6 +29,22 @@ const SECTION_LABELS: Record<SectionId, string> = {
   school: 'Établissement',
 };
 
+function useIsDesktop(): boolean {
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 901px)').matches : true,
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 901px)');
+    const onChange = (event: MediaQueryListEvent): void => setIsDesktop(event.matches);
+    setIsDesktop(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  return isDesktop;
+}
+
 export default function SettingsScreen({
   profile,
   resetSignal = 0,
@@ -38,16 +54,30 @@ export default function SettingsScreen({
   resetSignal?: number;
   onSectionChange?: (sectionTitle: string | null) => void;
 }) {
-  const [section, setSection] = useState<SectionId | null>(null);
+  const isDesktop = useIsDesktop();
+  const [section, setSection] = useState<SectionId | null>(() => (isDesktop ? 'account' : null));
   const isAdmin = profile.role === 'admin';
 
   useEffect(() => {
-    setSection(null);
-  }, [resetSignal]);
+    if (isDesktop) {
+      setSection((current) => current ?? 'account');
+    } else {
+      setSection(null);
+    }
+  }, [isDesktop]);
 
   useEffect(() => {
-    onSectionChange?.(section ? SECTION_LABELS[section] : null);
-  }, [section, onSectionChange]);
+    if (resetSignal > 0) {
+      setSection(isDesktop ? 'account' : null);
+    }
+  }, [resetSignal, isDesktop]);
+
+  const effectiveSection: SectionId | null =
+    section === 'school' && !isAdmin ? (isDesktop ? 'account' : null) : section;
+
+  useEffect(() => {
+    onSectionChange?.(effectiveSection ? SECTION_LABELS[effectiveSection] : null);
+  }, [effectiveSection, onSectionChange]);
 
   const sections: Array<{
     id: SectionId;
@@ -58,75 +88,84 @@ export default function SettingsScreen({
     {
       id: 'account',
       title: 'Compte',
-      description: 'Logo du profil, nom complet, identifiant et session',
-      icon: <UserRound size={19} />,
+      description: 'Logo, nom et déconnexion',
+      icon: <UserRound size={18} />,
     },
     {
       id: 'appearance',
       title: 'Apparence',
-      description: 'Thème clair ou sombre, couleur et taille du texte',
-      icon: <Palette size={19} />,
+      description: 'Thème, couleur et texte',
+      icon: <Palette size={18} />,
     },
     {
       id: 'security',
       title: 'Sécurité',
-      description: 'Modification de votre mot de passe personnel',
-      icon: <ShieldCheck size={19} />,
+      description: 'Mot de passe',
+      icon: <ShieldCheck size={18} />,
     },
     ...(isAdmin
       ? [
           {
             id: 'school' as const,
             title: 'Établissement',
-            description: 'Adresse de contact et limites des publications',
-            icon: <Building2 size={19} />,
+            description: 'Contact et limites',
+            icon: <Building2 size={18} />,
           },
         ]
       : []),
   ];
 
-  if (section === 'account') {
+  const renderPanel = (id: SectionId): ReactNode => {
+    if (id === 'appearance') return <AppearanceTab />;
+    if (id === 'security') return <SecurityTab />;
+    if (id === 'school' && isAdmin) return <SchoolTab />;
+    return <AccountTab profile={profile} />;
+  };
+
+  if (isDesktop) {
+    const activeId: SectionId = effectiveSection ?? 'account';
     return (
       <>
-        <PageHeader title="Compte" subtitle="Logo du profil, identité et gestion de la session" />
-        <AccountTab profile={profile} />
+        <PageHeader title="Paramètres" />
+        <div className="settings-layout">
+          <nav className="settings-nav" aria-label="Catégories des paramètres">
+            {sections.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={activeId === item.id ? 'settings-nav-card active' : 'settings-nav-card'}
+                onClick={() => setSection(item.id)}
+                aria-current={activeId === item.id ? 'page' : undefined}
+              >
+                <span className="settings-menu-icon" aria-hidden="true">
+                  {item.icon}
+                </span>
+                <span className="settings-menu-body">
+                  <strong>{item.title}</strong>
+                  <span>{item.description}</span>
+                </span>
+              </button>
+            ))}
+          </nav>
+
+          <div className="settings-detail">{renderPanel(activeId)}</div>
+        </div>
       </>
     );
   }
 
-  if (section === 'appearance') {
+  if (effectiveSection) {
     return (
       <>
-        <PageHeader title="Apparence" subtitle="Thème d’affichage, couleur principale et taille du texte" />
-        <AppearanceTab />
-      </>
-    );
-  }
-
-  if (section === 'security') {
-    return (
-      <>
-        <PageHeader title="Sécurité" subtitle="Modification de votre mot de passe" />
-        <SecurityTab />
-      </>
-    );
-  }
-
-  if (section === 'school' && isAdmin) {
-    return (
-      <>
-        <PageHeader title="Établissement" subtitle="Coordonnées et limites des contenus publiés" />
-        <SchoolTab />
+        <PageHeader title={SECTION_LABELS[effectiveSection]} />
+        {renderPanel(effectiveSection)}
       </>
     );
   }
 
   return (
     <>
-      <PageHeader
-        title="Paramètres"
-        subtitle="Sélectionnez une catégorie pour ouvrir ses réglages"
-      />
+      <PageHeader title="Paramètres" />
       <div className="settings-menu-grid">
         {sections.map((item) => (
           <button
@@ -174,12 +213,8 @@ function AccountTab({ profile }: { profile: Profile }) {
   const hasCustomWebp = isWebpAvatar(profile.avatar);
 
   const avatarSubtitle = hasCustomWebp
-    ? 'Image personnelle compressée en WebP'
-    : profile.role === 'admin'
-      ? 'Logo direction attribué aléatoirement — modifiable uniquement par image'
-      : profile.role === 'teacher'
-        ? 'Logo professeur attribué aléatoirement — modifiable uniquement par image'
-        : 'Logo élève attribué aléatoirement — modifiable uniquement par image';
+    ? 'Image personnelle (WebP)'
+    : 'Logo par défaut';
 
   const handleImagePick = (event: ChangeEvent<HTMLInputElement>): void => {
     const file = event.target.files?.[0] ?? null;
@@ -236,7 +271,7 @@ function AccountTab({ profile }: { profile: Profile }) {
   };
 
   return (
-    <section className="panel" aria-label="Compte" style={{ maxWidth: 680 }}>
+    <section className="panel settings-panel" aria-label="Compte">
       <h2>Logo du profil</h2>
       <div className="avatar-settings-card">
         <UserAvatar profile={profile} size={64} radius={12} />
@@ -282,7 +317,7 @@ function AccountTab({ profile }: { profile: Profile }) {
           <span className="field-label"><span>Identifiant</span></span>
           <input
             className="mono-id"
-            value={profile.identifiant ?? profile.email.split('@')[0].toUpperCase()}
+            value={displayIdentifier(profile)}
             readOnly
             aria-readonly="true"
           />
@@ -296,15 +331,14 @@ function AccountTab({ profile }: { profile: Profile }) {
 
       <div className="pair-row" style={{ marginTop: 20 }}>
         <div>
-          <strong>Rôle attribué</strong>
+          <strong>Rôle</strong>
           <small>{roleLabel(profile.role)}</small>
         </div>
       </div>
 
       <div className="danger-zone">
         <div>
-          <strong style={{ fontSize: 13.5 }}>Session active</strong>
-          <small className="muted" style={{ display: 'block', fontSize: 12 }}>Fermer votre session et revenir à la page d’accueil publique.</small>
+          <strong style={{ fontSize: 13.5 }}>Session</strong>
         </div>
         <button className="btn btn-danger" type="button" onClick={() => void handleSignOut()}>
           <LogOut size={15} /> Déconnexion
@@ -321,50 +355,66 @@ function AppearanceTab() {
   if (!user) return <section className="panel"><p className="muted">Chargement…</p></section>;
 
   return (
-    <section className="panel" aria-label="Apparence" style={{ maxWidth: 520 }}>
-      <h2>Thème d’affichage</h2>
-      <div className="segment" style={{ maxWidth: 320 }}>
-        {THEMES.map((item) => (
-          <button key={item.value} type="button" className={user.theme === item.value ? 'on' : ''} onClick={() => void saveUser({ theme: item.value })}>
-            {item.label}
-          </button>
-        ))}
-      </div>
+    <section className="panel settings-panel" aria-label="Apparence">
+      <div className="settings-split">
+        <div className="settings-split-main">
+          <h2>Thème d’affichage</h2>
+          <div className="segment">
+            {THEMES.map((item) => (
+              <button key={item.value} type="button" className={user.theme === item.value ? 'on' : ''} onClick={() => void saveUser({ theme: item.value })}>
+                {item.label}
+              </button>
+            ))}
+          </div>
 
-      <h2 style={{ marginTop: 22 }}>Couleur principale</h2>
-      <div className="option-list" style={{ maxWidth: 320 }}>
-        {ACCENTS.map((item) => (
-          <button
-            key={item.value}
-            type="button"
-            className={user.accent === item.value ? 'option-row on' : 'option-row'}
-            onClick={() => void saveUser({ accent: item.value })}
-          >
-            <div className="accent-preview">
-              <span className="accent-dot" style={{ background: item.color }} />
-              <strong>{item.label}</strong>
+          <h2 style={{ marginTop: 22 }}>Couleur principale</h2>
+          <div className="option-list">
+            {ACCENTS.map((item) => (
+              <button
+                key={item.value}
+                type="button"
+                className={user.accent === item.value ? 'option-row on' : 'option-row'}
+                onClick={() => void saveUser({ accent: item.value })}
+              >
+                <div className="accent-preview">
+                  <span className="accent-dot" style={{ background: item.color }} />
+                  <strong>{item.label}</strong>
+                </div>
+                {user.accent === item.value && <Check size={16} />}
+              </button>
+            ))}
+          </div>
+
+          <h2 style={{ marginTop: 22 }}>Échelle du texte</h2>
+          <div className="segment segment-3">
+            {[
+              { value: 90, label: 'Compact' },
+              { value: 100, label: 'Standard' },
+              { value: 112, label: 'Grand' },
+            ].map((item) => (
+              <button
+                key={item.value}
+                type="button"
+                className={user.font_scale === item.value ? 'on' : ''}
+                onClick={() => void saveUser({ font_scale: item.value })}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <aside className="settings-preview" aria-label="Aperçu de l’affichage">
+          <span className="settings-preview-label">Aperçu</span>
+          <div className="settings-preview-card">
+            <strong>CSSE-SADA · Tamimou Wane</strong>
+            <p>Exemple de texte affiché avec le thème, la couleur principale et l’échelle sélectionnés.</p>
+            <div className="settings-preview-actions">
+              <span className="btn btn-primary btn-small" aria-hidden="true">Bouton principal</span>
+              <span className="btn btn-small" aria-hidden="true">Secondaire</span>
             </div>
-            {user.accent === item.value && <Check size={16} />}
-          </button>
-        ))}
-      </div>
-
-      <h2 style={{ marginTop: 22 }}>Échelle du texte</h2>
-      <div className="segment segment-3" style={{ maxWidth: 320 }}>
-        {[
-          { value: 90, label: 'Compact' },
-          { value: 100, label: 'Standard' },
-          { value: 112, label: 'Grand' },
-        ].map((item) => (
-          <button
-            key={item.value}
-            type="button"
-            className={user.font_scale === item.value ? 'on' : ''}
-            onClick={() => void saveUser({ font_scale: item.value })}
-          >
-            {item.label}
-          </button>
-        ))}
+          </div>
+        </aside>
       </div>
     </section>
   );
@@ -404,35 +454,48 @@ function SecurityTab() {
   };
 
   return (
-    <section className="panel" aria-label="Sécurité" style={{ maxWidth: 520 }}>
-      <h2>Modifier mon mot de passe</h2>
-      <form onSubmit={submit}>
-        <label className="field">
-          <span className="field-label"><span>Nouveau mot de passe</span></span>
-          <input
-            required
-            type="password"
-            value={newPassword}
-            onChange={(event) => setNewPassword(event.target.value)}
-            placeholder="••••••••"
-            autoComplete="new-password"
-          />
-        </label>
-        <label className="field">
-          <span className="field-label"><span>Confirmation</span></span>
-          <input
-            required
-            type="password"
-            value={confirmPassword}
-            onChange={(event) => setConfirmPassword(event.target.value)}
-            placeholder="••••••••"
-            autoComplete="new-password"
-          />
-        </label>
-        {err && <div className="form-error" role="alert">{err}</div>}
-        {msg && <div className="form-success" role="status">{msg}</div>}
-        <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? 'Modification…' : 'Mettre à jour'}</button>
-      </form>
+    <section className="panel settings-panel" aria-label="Sécurité">
+      <div className="settings-split">
+        <div className="settings-split-main">
+          <h2>Modifier mon mot de passe</h2>
+          <form onSubmit={submit}>
+            <label className="field">
+              <span className="field-label"><span>Nouveau mot de passe</span></span>
+              <input
+                required
+                type="password"
+                value={newPassword}
+                onChange={(event) => setNewPassword(event.target.value)}
+                placeholder="••••••••"
+                autoComplete="new-password"
+              />
+            </label>
+            <label className="field">
+              <span className="field-label"><span>Confirmation</span></span>
+              <input
+                required
+                type="password"
+                value={confirmPassword}
+                onChange={(event) => setConfirmPassword(event.target.value)}
+                placeholder="••••••••"
+                autoComplete="new-password"
+              />
+            </label>
+            {err && <div className="form-error" role="alert">{err}</div>}
+            {msg && <div className="form-success" role="status">{msg}</div>}
+            <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? 'Modification…' : 'Mettre à jour'}</button>
+          </form>
+        </div>
+
+        <aside className="settings-preview" aria-label="Recommandations">
+          <span className="settings-preview-label">Bonnes pratiques</span>
+          <ul className="settings-tip-list">
+            <li>Utilisez au moins 8 caractères en combinant lettres et chiffres.</li>
+            <li>Évitez de réutiliser un mot de passe déjà employé ailleurs.</li>
+            <li>Pensez à vous déconnecter depuis l’onglet Compte sur un ordinateur partagé.</li>
+          </ul>
+        </aside>
+      </div>
     </section>
   );
 }
@@ -479,7 +542,7 @@ function SchoolTab() {
   };
 
   return (
-    <section className="panel" aria-label="Établissement" style={{ maxWidth: 680 }}>
+    <section className="panel settings-panel" aria-label="Établissement">
       <h2>Configuration de l’établissement</h2>
       <form onSubmit={submit}>
         <label className="field">

@@ -1,5 +1,6 @@
 import {
   Bell,
+  BookMarked,
   BookOpen,
   BookUser,
   Calculator,
@@ -11,6 +12,7 @@ import {
   Images,
   Inbox,
   LayoutDashboard,
+  LockKeyhole,
   LogOut,
   Megaphone,
   MessagesSquare,
@@ -50,7 +52,9 @@ export const IconTrashRestore = (p: IconProps) => <Trash2 {...iconProps(p)} />;
 
 export const IconDashboardSquares = (p: IconProps) => <LayoutDashboard {...iconProps(p)} />;
 export const IconUsers = (p: IconProps) => <GraduationCap {...iconProps(p)} />;
+export const IconBookCourse = (p: IconProps) => <BookMarked {...iconProps(p)} />;
 export const IconNotebook = (p: IconProps) => <ClipboardList {...iconProps(p)} />;
+export const IconEvaluation = (p: IconProps) => <LockKeyhole {...iconProps(p)} />;
 export const IconFileCheck = (p: IconProps) => <FileCheck2 {...iconProps(p)} />;
 export const IconPlayScreen = (p: IconProps) => <MonitorPlay {...iconProps(p)} />;
 export const IconBell = (p: IconProps) => <Bell {...iconProps(p)} />;

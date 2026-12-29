@@ -14,10 +14,21 @@
         "track": { "type": "string", "enum": ["ecole", "renforcement"] },
         "can_add_reinforcement": { "type": "boolean" },
         "avatar": { "type": "string", "maxLength": 24000 },
+        "subject": { "type": "string", "maxLength": 80 },
         "created_at": { "type": "string", "format": "date-time" },
         "updated_at": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "full_name", "email", "role", "created_at"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Academic subject managed by administration.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "created_at"]
     },
     "AuthCredential": {
       "title": "AuthCredential",
@@ -67,7 +78,7 @@
     },
     "Exercise": {
       "title": "Exercise",
-      "description": "Exercise published by a teacher for a class.",
+      "description": "Exercise to submit with due date published by a teacher for a class.",
       "type": "object",
       "properties": {
         "class_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -79,6 +90,70 @@
         "created_at": { "type": "string", "format": "date-time" }
       },
       "required": ["class_id", "teacher_id", "title", "instruction", "due_at", "created_at"]
+    },
+    "CourseItem": {
+      "title": "CourseItem",
+      "description": "Open-access course published by a teacher for a class without expiration date.",
+      "type": "object",
+      "properties": {
+        "class_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacher_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subject": { "type": "string", "maxLength": 80 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 5000 },
+        "attachment_url": { "type": "string", "maxLength": 2000 },
+        "attachment_name": { "type": "string", "maxLength": 255 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["class_id", "teacher_id", "title", "created_at"]
+    },
+    "PracticeExercise": {
+      "title": "PracticeExercise",
+      "description": "Open-access practice exercise published by a teacher for a class without expiration date.",
+      "type": "object",
+      "properties": {
+        "class_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacher_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subject": { "type": "string", "maxLength": 80 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 5000 },
+        "attachment_url": { "type": "string", "maxLength": 2000 },
+        "attachment_name": { "type": "string", "maxLength": 255 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["class_id", "teacher_id", "title", "created_at"]
+    },
+    "EvaluationItem": {
+      "title": "EvaluationItem",
+      "description": "Teacher-only evaluation or exam resource never shown to students.",
+      "type": "object",
+      "properties": {
+        "class_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacher_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subject": { "type": "string", "maxLength": 80 },
+        "eval_type": { "type": "string", "enum": ["devoir", "controle", "composition", "examen"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 5000 },
+        "planned_at": { "type": "string", "maxLength": 64 },
+        "attachment_url": { "type": "string", "maxLength": 2000 },
+        "attachment_name": { "type": "string", "maxLength": 255 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["class_id", "teacher_id", "eval_type", "title", "created_at"]
+    },
+    "SchoolMedia": {
+      "title": "SchoolMedia",
+      "description": "Compressed image or small document stored for school resources.",
+      "type": "object",
+      "properties": {
+        "data_url": { "type": "string", "minLength": 10, "maxLength": 800000 },
+        "mime_type": { "type": "string", "minLength": 5, "maxLength": 100 },
+        "file_name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["exercises", "submissions", "videos", "courses", "practice_exercises", "evaluations"] },
+        "owner_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["data_url", "mime_type", "file_name", "category", "owner_id", "created_at"]
     },
     "Submission": {
       "title": "Submission",
@@ -228,7 +303,8 @@
         "to": { "type": "string", "minLength": 1, "maxLength": 128 },
         "kind": { "type": "string", "enum": ["text", "file", "voice"] },
         "text": { "type": "string", "maxLength": 4000 },
-        "path": { "type": "string", "maxLength": 2000 },
+        "path": { "type": "string", "maxLength": 850000 },
+        "mimeType": { "type": "string", "maxLength": 100 },
         "fileName": { "type": "string", "maxLength": 255 },
         "duration": { "type": "number" },
         "at": { "type": "number" }
@@ -259,7 +335,23 @@
     },
     "/exercises/{exerciseId}": {
       "schema": { "$ref": "#/entities/Exercise" },
-      "description": "Exercises created by teachers."
+      "description": "Exercises to submit with due date."
+    },
+    "/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/CourseItem" },
+      "description": "Open-access courses without expiration date."
+    },
+    "/practice_exercises/{exerciseId}": {
+      "schema": { "$ref": "#/entities/PracticeExercise" },
+      "description": "Open-access practice exercises without expiration date."
+    },
+    "/evaluations/{evaluationId}": {
+      "schema": { "$ref": "#/entities/EvaluationItem" },
+      "description": "Teacher-only evaluations and exams."
+    },
+    "/school_media/{mediaId}": {
+      "schema": { "$ref": "#/entities/SchoolMedia" },
+      "description": "Stored media attachments for courses, exercises, evaluations, and submissions."
     },
     "/submissions/{submissionId}": {
       "schema": { "$ref": "#/entities/Submission" },
@@ -304,6 +396,10 @@
     "/staff_messages/{messageId}": {
       "schema": { "$ref": "#/entities/StaffMessage" },
       "description": "Staff-only messaging."
+    },
+    "/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Academic subjects managed by admin."
     }
   }
 }

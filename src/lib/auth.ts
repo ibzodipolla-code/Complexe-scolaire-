@@ -13,7 +13,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, setActiveSessionContext } from '@/lib/firebase';
 import { isValidCatalogAvatarForRole, isWebpAvatar, pickRandomCatalogAvatar } from '@/lib/avatars';
-import { purgeRetiredTeacherProfiles } from '@/lib/school';
+import { purgeObsoleteAccounts } from '@/lib/school';
 import type { Profile } from '@/types';
 
 const DEFAULT_CLASSES = [
@@ -181,6 +181,24 @@ export function normalizeIdentifier(identifiant: string): string {
   return identifiant.trim().toLowerCase().replace(/@csse-sada\.sn$/, '');
 }
 
+const PASSWORD_ALPHABET = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generateUniquePassword(length = 8): string {
+  const bytes = new Uint8Array(length);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => PASSWORD_ALPHABET[b % PASSWORD_ALPHABET.length]).join('');
+}
+
+export async function isIdentifierTaken(identifiant: string): Promise<boolean> {
+  const cleanId = normalizeIdentifier(identifiant);
+  if (!cleanId) return true;
+  const [credSnap, profileSnap] = await Promise.all([
+    getDoc(doc(db, 'auth_credentials', cleanId)),
+    getDoc(doc(db, 'profiles', cleanId)),
+  ]);
+  return credSnap.exists() || profileSnap.exists();
+}
+
 /* ---------- Données initiales de l'école ---------- */
 
 export async function ensureInitialSchoolData(): Promise<void> {
@@ -207,7 +225,7 @@ export async function ensureInitialSchoolData(): Promise<void> {
         updated_at: serverTimestamp(),
       });
     }
-    await purgeRetiredTeacherProfiles();
+    await purgeObsoleteAccounts();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'classes');
   }
@@ -219,10 +237,15 @@ export async function ensureDefaultAdminSeeded(): Promise<void> {
   if (!credSnap.exists()) {
     await setDoc(credRef, {
       id: 'admin',
-      identifiant: 'ADMIN',
+      identifiant: 'admin',
       role: 'admin',
       password_salt: INITIAL_ADMIN_SALT,
       password_hash: INITIAL_ADMIN_HASH,
+      updated_at: serverTimestamp(),
+    });
+  } else if (credSnap.data().identifiant !== 'admin') {
+    await updateDoc(credRef, {
+      identifiant: 'admin',
       updated_at: serverTimestamp(),
     });
   }
@@ -234,13 +257,18 @@ export async function ensureDefaultAdminSeeded(): Promise<void> {
       id: 'admin',
       full_name: 'Administration',
       email: 'admin@csse-sada.sn',
-      identifiant: 'ADMIN',
+      identifiant: 'admin',
       role: 'admin',
       class_id: null,
       track: null,
       can_add_reinforcement: false,
       avatar: pickRandomCatalogAvatar('admin'),
       created_at: serverTimestamp(),
+    });
+  } else if (profileSnap.data().identifiant !== 'admin') {
+    await updateDoc(profileRef, {
+      identifiant: 'admin',
+      updated_at: serverTimestamp(),
     });
   }
 
@@ -264,12 +292,13 @@ export async function getProfile(userId: string): Promise<Profile | null> {
       id: snap.id,
       full_name: String(data.full_name ?? ''),
       email: String(data.email ?? ''),
-      identifiant: typeof data.identifiant === 'string' ? data.identifiant : undefined,
+      identifiant: snap.id === 'admin' ? 'admin' : typeof data.identifiant === 'string' ? data.identifiant : undefined,
       role: data.role as Profile['role'],
       class_id: (data.class_id as string | null) ?? null,
       track: (data.track as Profile['track']) ?? null,
       can_add_reinforcement: data.can_add_reinforcement === true,
       avatar: typeof data.avatar === 'string' ? data.avatar : null,
+      subject: typeof data.subject === 'string' ? data.subject : null,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
@@ -334,8 +363,12 @@ export async function createSchoolAccountInDb(params: {
   fullName: string;
   classId: string | null;
   track: 'ecole' | 'renforcement' | null;
+  subject?: string | null;
 }): Promise<void> {
   const cleanId = normalizeIdentifier(params.identifiant);
+  if (await isIdentifierTaken(cleanId)) {
+    throw new Error('Cet identifiant existe déjà.');
+  }
   const upperId = cleanId.toUpperCase();
   const salt = generateSalt();
   const hash = hashPassword(params.password, salt);
@@ -352,6 +385,7 @@ export async function createSchoolAccountInDb(params: {
     track: params.role === 'student' ? params.track : null,
     can_add_reinforcement: false,
     avatar: initialAvatar,
+    subject: params.role === 'teacher' ? (params.subject?.trim() || null) : null,
     created_at: serverTimestamp(),
   });
   batch.set(doc(db, 'auth_credentials', cleanId), {

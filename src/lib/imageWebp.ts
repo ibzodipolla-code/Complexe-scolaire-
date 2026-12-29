@@ -101,3 +101,95 @@ export async function compressImageToWebp(file: File): Promise<{ dataUrl: string
     cleanup();
   }
 }
+
+export async function compressChatImageToWebp(file: File): Promise<{ dataUrl: string; mimeType: string; byteLength: number }> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Veuillez choisir une image.');
+  }
+  if (file.size > MAX_INPUT_BYTES) {
+    throw new Error('L’image dépasse 15 Mo.');
+  }
+
+  let source: CanvasImageSource;
+  let width: number;
+  let height: number;
+  let cleanup: () => void = () => undefined;
+
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file);
+      source = bitmap;
+      width = bitmap.width;
+      height = bitmap.height;
+      cleanup = () => bitmap.close();
+    } catch {
+      const loaded = await loadImageElement(file);
+      source = loaded.image;
+      width = loaded.width;
+      height = loaded.height;
+      cleanup = loaded.cleanup;
+    }
+  } else {
+    const loaded = await loadImageElement(file);
+    source = loaded.image;
+    width = loaded.width;
+    height = loaded.height;
+    cleanup = loaded.cleanup;
+  }
+
+  try {
+    if (width <= 0 || height <= 0) {
+      throw new Error('Image invalide.');
+    }
+
+    const attempts: Array<{ maxEdge: number; quality: number; type: 'image/webp' | 'image/jpeg' }> = [
+      { maxEdge: 960, quality: 0.78, type: 'image/webp' },
+      { maxEdge: 960, quality: 0.62, type: 'image/webp' },
+      { maxEdge: 720, quality: 0.6, type: 'image/webp' },
+      { maxEdge: 640, quality: 0.5, type: 'image/webp' },
+      { maxEdge: 720, quality: 0.65, type: 'image/jpeg' },
+      { maxEdge: 560, quality: 0.5, type: 'image/jpeg' },
+    ];
+
+    for (const attempt of attempts) {
+      const scale = Math.min(1, attempt.maxEdge / Math.max(width, height));
+      const targetW = Math.max(1, Math.round(width * scale));
+      const targetH = Math.max(1, Math.round(height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Traitement d’image indisponible.');
+      }
+      ctx.clearRect(0, 0, targetW, targetH);
+      ctx.drawImage(source, 0, 0, targetW, targetH);
+
+      const dataUrl = canvas.toDataURL(attempt.type, attempt.quality);
+      if (dataUrl.startsWith(`data:${attempt.type};base64,`) && dataUrl.length <= 360_000) {
+        const base64 = dataUrl.split(',')[1] ?? '';
+        return {
+          dataUrl,
+          mimeType: attempt.type,
+          byteLength: Math.floor((base64.length * 3) / 4),
+        };
+      }
+    }
+
+    throw new Error('Image trop volumineuse.');
+  } finally {
+    cleanup();
+  }
+}
+
+export function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('Lecture du fichier impossible.'));
+    };
+    reader.onerror = () => reject(new Error('Lecture du fichier impossible.'));
+    reader.readAsDataURL(blob);
+  });
+}

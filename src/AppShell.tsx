@@ -1,11 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ChevronRight, LogOut, Menu, X } from 'lucide-react';
+import { ChevronRight, Menu, X } from 'lucide-react';
 import { Logo } from '@/LoginPage';
 import UserAvatar from '@/components/UserAvatar';
-import { signOut } from '@/lib/auth';
+import { IconSliders } from '@/icons';
 import { SettingsProvider } from '@/lib/settings';
-import type { Profile } from '@/types';
+import { displayIdentifier, type Profile } from '@/types';
 
 export type NavEntry = { id: string; label: string; icon: ReactNode };
 
@@ -26,9 +25,7 @@ export default function AppShell({
   fullBleed?: boolean;
   children: ReactNode;
 }) {
-  const navigate = useNavigate();
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [rail, setRail] = useState(false);
 
   useEffect(() => {
     setDrawerOpen(false);
@@ -40,27 +37,21 @@ export default function AppShell({
   };
 
   const handleMenu = (): void => {
-    if (window.matchMedia('(max-width: 900px)').matches) {
-      setDrawerOpen(true);
-      return;
-    }
-    setRail((current) => !current);
-  };
-
-  const handleSignOut = async (): Promise<void> => {
-    await signOut();
-    navigate('/');
+    setDrawerOpen(true);
   };
 
   const roleLabel = (role: Profile['role']): string =>
     role === 'admin' ? 'Administration' : role === 'teacher' ? 'Professeur' : 'Élève';
 
-  const currentLabel = nav.find((entry) => entry.id === active)?.label ?? 'Vue générale';
+  const currentLabel =
+    active === 'settings'
+      ? 'Paramètres'
+      : (nav.find((entry) => entry.id === active)?.label ?? 'Vue générale');
   const canReturnToRoot = active !== 'overview' || Boolean(subPage);
 
   return (
     <SettingsProvider profileId={profile.id}>
-      <div className={`shell-app${rail ? ' rail' : ''}`}>
+      <div className="shell-app">
         <aside className={`sidebar${drawerOpen ? ' open' : ''}`}>
           <div className="sidebar-brand">
             <Logo size={30} />
@@ -94,21 +85,16 @@ export default function AppShell({
           </nav>
 
           <div className="sidebar-footer">
-            <div className="sidebar-user">
-              <UserAvatar profile={profile} size={30} radius={6} className="sidebar-user-logo" />
-              <span className="sidebar-user-meta">
-                <strong>{profile.full_name}</strong>
-                <small>{roleLabel(profile.role)}</small>
-              </span>
-            </div>
             <button
-              className="sidebar-logout"
               type="button"
-              onClick={() => void handleSignOut()}
-              title="Déconnexion"
-              aria-label="Déconnexion"
+              className={active === 'settings' ? 'sidebar-settings-btn active' : 'sidebar-settings-btn'}
+              onClick={() => goTo('settings')}
+              title="Paramètres"
+              aria-label="Paramètres"
             >
-              <LogOut size={16} />
+              <UserAvatar profile={profile} size={30} radius={6} className="sidebar-user-logo" />
+              <span className="sidebar-settings-label">Paramètres</span>
+              <IconSliders size={15} className="sidebar-settings-icon" aria-hidden="true" />
             </button>
           </div>
         </aside>
@@ -165,7 +151,7 @@ export default function AppShell({
                 <UserAvatar profile={profile} size={32} radius={8} />
                 <span className="who-text">
                   <strong>{profile.full_name}</strong>
-                  <small>{profile.identifiant ?? roleLabel(profile.role)}</small>
+                  <small>{displayIdentifier(profile)}</small>
                 </span>
               </button>
             </div>

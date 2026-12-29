@@ -10,6 +10,12 @@ export type Profile = {
   track: 'ecole' | 'renforcement' | null;
   can_add_reinforcement?: boolean;
   avatar?: string | null;
+  subject?: string | null;
+};
+
+export type Subject = {
+  id: string;
+  name: string;
 };
 
 export type ClassInfo = {
@@ -26,6 +32,46 @@ export type Exercise = {
   instruction: string;
   due_at: string;
   attachment_url: string | null;
+  created_at: string;
+};
+
+export type CourseItem = {
+  id: string;
+  class_id: string;
+  teacher_id: string;
+  subject: string | null;
+  title: string;
+  description: string | null;
+  attachment_url: string | null;
+  attachment_name: string | null;
+  created_at: string;
+};
+
+export type PracticeExercise = {
+  id: string;
+  class_id: string;
+  teacher_id: string;
+  subject: string | null;
+  title: string;
+  description: string | null;
+  attachment_url: string | null;
+  attachment_name: string | null;
+  created_at: string;
+};
+
+export type EvaluationType = 'devoir' | 'controle' | 'composition' | 'examen';
+
+export type EvaluationItem = {
+  id: string;
+  class_id: string;
+  teacher_id: string;
+  subject: string | null;
+  eval_type: EvaluationType;
+  title: string;
+  description: string | null;
+  planned_at: string | null;
+  attachment_url: string | null;
+  attachment_name: string | null;
   created_at: string;
 };
 
@@ -83,7 +129,15 @@ export function formatDateTime(iso: string): string {
 }
 
 export function identifierOf(email: string): string {
-  return email.split('@')[0]?.toUpperCase() ?? email.toUpperCase();
+  const prefix = email.split('@')[0] ?? email;
+  if (prefix.toLowerCase() === 'admin') return 'admin';
+  return prefix.toUpperCase();
+}
+
+export function displayIdentifier(profile: Pick<Profile, 'id' | 'role' | 'identifiant' | 'email'>): string {
+  if (profile.id === 'admin' || profile.role === 'admin') return 'admin';
+  const raw = profile.identifiant ?? identifierOf(profile.email);
+  return raw.toLowerCase() === 'admin' ? 'admin' : raw;
 }
 
 export function initialsOf(fullName: string): string {

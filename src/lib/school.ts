@@ -14,7 +14,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, FIRESTORE_EPOCH, getActiveUserId, handleFirestoreError, OperationType, timestampToIso } from '@/lib/firebase';
-import type { ClassInfo, Profile } from '@/types';
+import type { ClassInfo, Profile, Subject } from '@/types';
 
 /* ---------- Types du domaine ---------- */
 
@@ -285,24 +285,79 @@ export async function deleteSchoolAccount(targetId: string): Promise<string | nu
   }
 }
 
-export async function purgeRetiredTeacherProfiles(): Promise<string[]> {
+export async function purgeObsoleteAccounts(): Promise<string[]> {
   try {
-    const snap = await getDocs(query(collection(db, 'profiles'), where('role', '==', 'teacher'), limit(200)));
+    const snap = await getDocs(
+      query(collection(db, 'profiles'), where('role', 'in', ['admin', 'teacher', 'student']), limit(300)),
+    );
     const removedIds: string[] = [];
     for (const d of snap.docs) {
-      const fullName = String(d.data().full_name ?? '')
+      const data = d.data();
+      const raw = `${d.id} ${String(data.email ?? '')} ${String(data.identifiant ?? '')} ${String(data.full_name ?? '')}`.toLowerCase();
+      const fullName = String(data.full_name ?? '')
         .trim()
         .toLowerCase()
         .replace(/\s+/g, ' ');
-      if (fullName === 'mod diop') {
+      const isStrayAdmin = data.role === 'admin' && d.id !== 'admin';
+      const isObsoleteUser = raw.includes('ibzodipolla');
+      const isRetiredTeacher = data.role === 'teacher' && fullName === 'mod diop';
+      if (isStrayAdmin || isObsoleteUser || isRetiredTeacher) {
         await deleteSchoolAccount(d.id);
         removedIds.push(d.id);
       }
+    }
+    const legacyCred = await getDoc(doc(db, 'auth_credentials', 'ibzodipolla'));
+    if (legacyCred.exists()) {
+      await deleteDoc(legacyCred.ref);
     }
     return removedIds;
   } catch {
     return [];
   }
+}
+
+export const purgeRetiredTeacherProfiles = purgeObsoleteAccounts;
+
+export async function fetchSubjects(): Promise<Subject[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'subjects'), where('created_at', '>=', FIRESTORE_EPOCH), limit(100)),
+    );
+    return snap.docs
+      .map((d) => ({
+        id: d.id,
+        name: String(d.data().name ?? ''),
+      }))
+      .filter((s) => s.name.trim().length > 0)
+      .sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'subjects');
+  }
+}
+
+export async function createSubjectInDb(name: string): Promise<Subject> {
+  const cleanName = name.trim().replace(/\s+/g, ' ');
+  const existingSubjects = await fetchSubjects();
+  const duplicate = existingSubjects.find(
+    (item) => item.name.trim().toLowerCase() === cleanName.toLowerCase(),
+  );
+  if (duplicate) return duplicate;
+
+  const slugBase = cleanName
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  const id = slugBase || `matiere-${Date.now()}`;
+  const docRef = doc(db, 'subjects', id);
+  const existing = await getDoc(docRef);
+  const finalId = existing.exists() ? `${id}-${Date.now().toString().slice(-4)}` : id;
+  await setDoc(doc(db, 'subjects', finalId), {
+    name: cleanName,
+    created_at: serverTimestamp(),
+  });
+  return { id: finalId, name: cleanName };
 }
 
 export async function createClassInDb(name: string, level: number): Promise<ClassInfo> {
