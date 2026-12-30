@@ -40,6 +40,7 @@
         "role": { "type": "string", "enum": ["admin", "teacher", "student"] },
         "password_salt": { "type": "string", "minLength": 16, "maxLength": 128 },
         "password_hash": { "type": "string", "minLength": 32, "maxLength": 128 },
+        "display_password": { "type": ["string", "null"], "minLength": 4, "maxLength": 128 },
         "updated_at": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "identifiant", "role", "password_salt", "password_hash", "updated_at"]
@@ -310,6 +311,32 @@
         "at": { "type": "number" }
       },
       "required": ["from", "name", "to", "kind", "at"]
+    },
+    "MailMessage": {
+      "title": "MailMessage",
+      "description": "Lightweight text-only email message between teachers/admin and students.",
+      "type": "object",
+      "properties": {
+        "thread_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "from_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "from_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "from_role": { "type": "string", "enum": ["admin", "teacher", "student"] },
+        "to_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "to_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "to_role": { "type": "string", "enum": ["admin", "teacher", "student"] },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "priority": { "type": "string", "enum": ["normal", "important", "urgent", "info", "rappel"] },
+        "read_by_recipient": { "type": "boolean" },
+        "deleted_by_sender": { "type": "boolean" },
+        "deleted_by_recipient": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "thread_id", "from_id", "from_name", "from_role",
+        "to_id", "to_name", "to_role", "subject", "body",
+        "read_by_recipient", "deleted_by_sender", "deleted_by_recipient", "created_at"
+      ]
     }
   },
   "firestore": {
@@ -396,6 +423,10 @@
     "/staff_messages/{messageId}": {
       "schema": { "$ref": "#/entities/StaffMessage" },
       "description": "Staff-only messaging."
+    },
+    "/mail_messages/{mailId}": {
+      "schema": { "$ref": "#/entities/MailMessage" },
+      "description": "Text-only email inbox between teachers/admin and students."
     },
     "/subjects/{subjectId}": {
       "schema": { "$ref": "#/entities/Subject" },

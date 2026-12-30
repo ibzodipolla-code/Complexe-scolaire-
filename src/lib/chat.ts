@@ -87,21 +87,52 @@ export function saveUnread(userId: string, state: Record<string, number>): void 
   }
 }
 
+const HIDDEN_PREFIX = 'csse-staff-chat-hidden';
+
+export function loadHiddenIds(userId: string): string[] {
+  try {
+    const raw = window.localStorage.getItem(`${HIDDEN_PREFIX}-${userId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveHiddenIds(userId: string, ids: string[]): void {
+  try {
+    window.localStorage.setItem(`${HIDDEN_PREFIX}-${userId}`, JSON.stringify(ids.slice(-1000)));
+  } catch {
+    /* ignore */
+  }
+}
+
 /* ---------- Persistance Firestore ---------- */
 
 export async function sendStaffMessage(msg: Omit<ChatMessage, 'id'>): Promise<string> {
+  const safeName = (msg.name.trim() || 'Utilisateur').slice(0, 120);
   const payload: Record<string, unknown> = {
     from: msg.from,
-    name: msg.name,
-    to: msg.to,
+    name: safeName,
+    to: msg.to.slice(0, 128),
     kind: msg.kind,
-    at: msg.at,
+    at: Number.isFinite(msg.at) ? msg.at : Date.now(),
   };
-  if (msg.text !== undefined) payload.text = msg.text;
-  if (msg.path !== undefined) payload.path = msg.path;
-  if (msg.mimeType !== undefined) payload.mimeType = msg.mimeType;
-  if (msg.fileName !== undefined) payload.fileName = msg.fileName;
-  if (msg.duration !== undefined) payload.duration = msg.duration;
+  if (msg.text !== undefined) payload.text = msg.text.slice(0, 4000);
+  if (msg.path !== undefined) {
+    let normalizedPath = msg.path.trim();
+    if (normalizedPath.startsWith('data:')) {
+      const comma = normalizedPath.indexOf(',');
+      if (comma > 0) {
+        normalizedPath = normalizedPath.slice(0, comma).toLowerCase() + normalizedPath.slice(comma);
+      }
+    }
+    payload.path = normalizedPath;
+  }
+  if (msg.mimeType !== undefined) payload.mimeType = msg.mimeType.slice(0, 100);
+  if (msg.fileName !== undefined) payload.fileName = msg.fileName.slice(0, 255);
+  if (msg.duration !== undefined && Number.isFinite(msg.duration)) payload.duration = msg.duration;
 
   try {
     const docRef = await addDoc(collection(db, 'staff_messages'), payload);

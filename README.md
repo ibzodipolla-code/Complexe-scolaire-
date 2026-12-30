@@ -141,9 +141,9 @@ console.log('INITIAL_ADMIN_HASH =', JSON.stringify(digest.toString('hex')));
 ### Création des autres comptes (professeurs et élèves)
 
 - L’administrateur crée chaque compte depuis **Comptes → Ajouter**.
-- Chaque compte possède un **identifiant unique non modifiable** (ex. `ENS-0001`, `ETU-0001`) et un **mot de passe unique** (généré aléatoirement avec bouton *Régénérer*).
-- Les élèves et professeurs peuvent ensuite modifier leur **mot de passe** depuis **Paramètres → Sécurité**, jamais leur identifiant.
-- En cas d’oubli, l’administrateur réinitialise le mot de passe depuis **Comptes** (bouton mot de passe : saisie manuelle, génération aléatoire et copie en un clic).
+- **Élèves :** identifiant unique généré automatiquement par ordre (`ETU-0001`, `ETU-0002`, …), mot de passe initial commun **`csse2026`** (en minuscules). L’élève peut modifier son mot de passe depuis **Paramètres → Sécurité** (jamais son identifiant). L’administrateur **peut consulter** le mot de passe actuel de l’élève (y compris après modification) mais **ne peut pas le modifier**.
+- **Professeurs :** identifiant unique généré par ordre (`ENS-0001`, `ENS-0002`, …) avec un mot de passe unique modifiable depuis **Paramètres → Sécurité** ou réinitialisable par l’administrateur.
+- **Export PDF par classe :** l’administrateur (**Classes**) et le professeur (**Élèves**) peuvent télécharger la fiche PDF d’une classe (nom de la classe en haut, tableau à 2 colonnes : **Nom complet** et **Identifiant**).
 
 ---
 

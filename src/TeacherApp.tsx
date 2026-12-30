@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
-import { ExternalLink, FileSearch, Plus } from 'lucide-react';
+import { Download, ExternalLink, FileSearch, Plus } from 'lucide-react';
 import SettingsScreen from '@/SettingsScreen';
 import Messenger from '@/Messenger';
+import Mailbox from '@/Mailbox';
 import AppShell, { type NavEntry } from '@/AppShell';
 import UserAvatar from '@/components/UserAvatar';
 import { AiAnalyzerModal, AiDetectionPanel, AiVerdictBadge } from '@/components/AiDetectionPanel';
 import { AttachmentPreview } from '@/components/AttachmentPreview';
 import { Badge, ConfirmDialog, EmptyState, Field, FilterTabs, KpiStrip, MetaLine, Modal, PageHeader, SearchBar } from '@/components/ui';
 import { analyzeSubmissionText, computeCohortMatches, type CohortMatch, type DetectionReport } from '@/lib/aiDetector';
+import { downloadClassRosterPdf } from '@/lib/classPdf';
 import { db, FIRESTORE_EPOCH, handleFirestoreError, OperationType, timestampToIso } from '@/lib/firebase';
 import { createSchoolFileUrl, isSafeMediaUrl, removeSchoolFile, sanitizeDownloadName, uploadSchoolFile, type SchoolFileCategory } from '@/lib/storage';
 import { fetchProfilesOfStudents, fetchTeacherAssignments } from '@/lib/school';
@@ -35,6 +37,7 @@ import {
   IconDashboardSquares,
   IconEvaluation,
   IconFileCheck,
+  IconMail,
   IconNotebook,
   IconOpenBook,
   IconPlayScreen,
@@ -44,6 +47,7 @@ import {
 const nav: NavEntry[] = [
   { id: 'overview', label: 'Vue générale', icon: <IconDashboardSquares /> },
   { id: 'messenger', label: 'Messagerie', icon: <IconChat /> },
+  { id: 'mailbox', label: 'Boîte mail', icon: <IconMail /> },
   { id: 'courses', label: 'Cours', icon: <IconBookCourse /> },
   { id: 'practice', label: 'Exercices', icon: <IconOpenBook /> },
   { id: 'exercises', label: 'Exercices à rendre', icon: <IconNotebook /> },
@@ -371,6 +375,26 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
       />
     ),
     messenger: <Messenger profile={profile} resetSignal={navTick} onConversationChange={setSubPage} />,
+    mailbox: (
+      <Mailbox
+        profile={profile}
+        classes={availableClasses}
+        recipients={students.map((st) => ({
+          id: st.id,
+          full_name: st.full_name,
+          role: 'student',
+          detail: st.class_id ? classNameOf(st.class_id) : 'Élève',
+          class_id: st.class_id ?? null,
+          class_name: st.class_id ? classNameOf(st.class_id) : 'Sans classe',
+          identifiant: st.identifiant ?? identifierOf(st.email),
+          avatar: st.avatar ?? null,
+        }))}
+        subtitle="Échanges texte uniquement avec vos élèves"
+        emptyRecipientsText="Aucun élève dans vos classes assignées."
+        resetSignal={navTick}
+        onDetailChange={setSubPage}
+      />
+    ),
     courses: (
       <OpenResourcesScreen
         title="Cours"
@@ -634,9 +658,22 @@ function StudentsScreen({
   const [queryText, setQueryText] = useState('');
   const [classFilter, setClassFilter] = useState<string>('all');
   const [trackFilter, setTrackFilter] = useState<'all' | 'ecole' | 'renforcement'>('all');
+  const [pdfMenuOpen, setPdfMenuOpen] = useState(false);
 
   const courseTotal = students.filter((s) => s.track !== 'renforcement').length;
   const reinforcementTotal = students.filter((s) => s.track === 'renforcement').length;
+
+  const activeSingleClass = useMemo(() => {
+    if (classFilter !== 'all') return myClasses.find((c) => c.id === classFilter) ?? null;
+    if (myClasses.length === 1) return myClasses[0];
+    return null;
+  }, [classFilter, myClasses]);
+
+  const handleDownloadClassPdf = (cls: ClassInfo) => {
+    const classStudents = students.filter((s) => s.class_id === cls.id);
+    downloadClassRosterPdf(cls.name, classStudents);
+    setPdfMenuOpen(false);
+  };
 
   const filtered = useMemo(() => {
     const q = queryText.trim().toLowerCase();
@@ -655,6 +692,45 @@ function StudentsScreen({
       <PageHeader
         title="Élèves"
         subtitle={`${courseTotal} en cours · ${reinforcementTotal} en renforcement`}
+        action={
+          myClasses.length > 0 ? (
+            activeSingleClass ? (
+              <button
+                className="btn"
+                type="button"
+                onClick={() => handleDownloadClassPdf(activeSingleClass)}
+                title={`Télécharger la liste PDF de ${activeSingleClass.name}`}
+              >
+                <Download size={15} /> Télécharger PDF ({activeSingleClass.name})
+              </button>
+            ) : (
+              <div className="teacher-menu-anchor">
+                <button
+                  className="btn"
+                  type="button"
+                  aria-expanded={pdfMenuOpen}
+                  onClick={() => setPdfMenuOpen((v) => !v)}
+                >
+                  <Download size={15} /> Télécharger PDF
+                </button>
+                {pdfMenuOpen && (
+                  <div className="action-menu" role="menu">
+                    {myClasses.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleDownloadClassPdf(c)}
+                      >
+                        {c.name} ({students.filter((s) => s.class_id === c.id).length})
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )
+          ) : undefined
+        }
       />
       {students.length > 0 && (
         <div className="toolbar">

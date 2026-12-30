@@ -2,10 +2,12 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { addDoc, collection, getDocs, limit, orderBy, query, serverTimestamp, where } from 'firebase/firestore';
 import { ArrowRight, Download, ExternalLink, Play } from 'lucide-react';
 import SettingsScreen from '@/SettingsScreen';
+import Mailbox from '@/Mailbox';
 import AppShell, { type NavEntry } from '@/AppShell';
 import { AttachmentPreview } from '@/components/AttachmentPreview';
 import { Badge, EmptyState, FilterTabs, KpiStrip, MetaLine, Modal, PageHeader, SearchBar } from '@/components/ui';
 import { db, FIRESTORE_EPOCH, handleFirestoreError, OperationType, timestampToIso } from '@/lib/firebase';
+import { fetchStudentMailRecipients, type MailRecipient } from '@/lib/mail';
 import { createSchoolFileUrl, isSafeMediaUrl, removeSchoolFile, sanitizeDownloadName, uploadSchoolFile } from '@/lib/storage';
 import { useSettings } from '@/lib/settings';
 import {
@@ -23,6 +25,7 @@ import {
 import {
   IconBookCourse,
   IconFilm,
+  IconMail,
   IconNotebook,
   IconOpenBook,
   IconPaperPlane,
@@ -32,6 +35,7 @@ import {
 
 const nav: NavEntry[] = [
   { id: 'overview', label: 'Vue d’ensemble', icon: <IconSunrise /> },
+  { id: 'mailbox', label: 'Boîte mail', icon: <IconMail /> },
   { id: 'courses', label: 'Cours', icon: <IconBookCourse /> },
   { id: 'practice', label: 'Exercices', icon: <IconOpenBook /> },
   { id: 'exercises', label: 'Exercices à rendre', icon: <IconNotebook /> },
@@ -58,6 +62,7 @@ export default function StudentApp({ profile }: { profile: Profile }) {
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [videos, setVideos] = useState<VideoItem[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [mailRecipients, setMailRecipients] = useState<MailRecipient[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState<SubmitState>(null);
   const [playing, setPlaying] = useState<VideoItem | null>(null);
@@ -84,7 +89,7 @@ export default function StudentApp({ profile }: { profile: Profile }) {
     }
     const load = async (): Promise<void> => {
       try {
-        const [crsSnap, pracSnap, exSnap, subSnap, vidAllSnap, vidClassSnap, annSnap] = await Promise.all([
+        const [crsSnap, pracSnap, exSnap, subSnap, vidAllSnap, vidClassSnap, annSnap, recipients] = await Promise.all([
           getDocs(query(collection(db, 'courses'), where('class_id', '==', profile.class_id), limit(100))),
           getDocs(query(collection(db, 'practice_exercises'), where('class_id', '==', profile.class_id), limit(100))),
           getDocs(query(collection(db, 'exercises'), where('class_id', '==', profile.class_id), limit(100))),
@@ -92,7 +97,9 @@ export default function StudentApp({ profile }: { profile: Profile }) {
           getDocs(query(collection(db, 'videos'), where('class_id', '==', null), limit(100))),
           getDocs(query(collection(db, 'videos'), where('class_id', '==', profile.class_id), limit(100))),
           getDocs(query(collection(db, 'announcements'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(100))),
+          fetchStudentMailRecipients(profile.class_id),
         ]);
+        setMailRecipients(recipients);
 
         setCourses(
           crsSnap.docs
@@ -271,6 +278,16 @@ export default function StudentApp({ profile }: { profile: Profile }) {
         announcements={announcements.slice(0, 3)}
         onSubmit={openSubmit}
         onNavigate={handleNavigate}
+      />
+    ),
+    mailbox: (
+      <Mailbox
+        profile={profile}
+        recipients={mailRecipients}
+        subtitle="Écrire à vos professeurs ou à l’administration (texte uniquement)"
+        emptyRecipientsText="Aucun professeur ou administrateur disponible pour le moment."
+        resetSignal={navTick}
+        onDetailChange={setSubPage}
       />
     ),
     courses: (

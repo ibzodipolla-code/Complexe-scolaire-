@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type Rea
 import { useNavigate } from 'react-router-dom';
 import { Building2, Check, ChevronRight, LogOut, Palette, ShieldCheck, Upload, UserRound } from 'lucide-react';
 import UserAvatar from '@/components/UserAvatar';
-import { PageHeader } from '@/components/ui';
+import { ConfirmDialog, PageHeader } from '@/components/ui';
 import { isWebpAvatar } from '@/lib/avatars';
 import { changePassword, signOut, updateOwnAvatar, updateOwnFullName } from '@/lib/auth';
 import { compressImageToWebp } from '@/lib/imageWebp';
@@ -201,6 +201,7 @@ function AccountTab({ profile }: { profile: Profile }) {
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [avatarMsg, setAvatarMsg] = useState<string | null>(null);
   const [avatarErr, setAvatarErr] = useState<string | null>(null);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -341,10 +342,23 @@ function AccountTab({ profile }: { profile: Profile }) {
         <div>
           <strong style={{ fontSize: 13.5 }}>Session</strong>
         </div>
-        <button className="btn btn-danger" type="button" onClick={() => void handleSignOut()}>
+        <button className="btn btn-danger" type="button" onClick={() => setConfirmSignOut(true)}>
           <LogOut size={15} /> Déconnexion
         </button>
       </div>
+
+      <ConfirmDialog
+        open={confirmSignOut}
+        title="Se déconnecter ?"
+        message="Vous devrez saisir à nouveau votre identifiant et votre mot de passe pour vous reconnecter."
+        confirmLabel="Se déconnecter"
+        danger
+        onConfirm={() => {
+          setConfirmSignOut(false);
+          void handleSignOut();
+        }}
+        onClose={() => setConfirmSignOut(false)}
+      />
     </section>
   );
 }

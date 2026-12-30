@@ -1,13 +1,22 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, orderBy, query, serverTimestamp, setDoc, updateDoc, where } from 'firebase/firestore';
-import { ArrowLeftRight, Check, Copy, Eye, EyeOff, KeyRound, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowLeftRight, Check, ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import SettingsScreen from '@/SettingsScreen';
 import Messenger from '@/Messenger';
+import Mailbox from '@/Mailbox';
 import AppShell, { type NavEntry } from '@/AppShell';
 import UserAvatar from '@/components/UserAvatar';
 import { Badge, ConfirmDialog, EmptyState, Field, FilterTabs, KpiStrip, MetaLine, Modal, PageHeader, SearchBar } from '@/components/ui';
 import { db, FIRESTORE_EPOCH, handleFirestoreError, OperationType, timestampToIso } from '@/lib/firebase';
-import { createSchoolAccountInDb, generateUniquePassword, isIdentifierTaken, setAccountPassword } from '@/lib/auth';
+import {
+  createSchoolAccountInDb,
+  DEFAULT_STUDENT_PASSWORD,
+  generateUniquePassword,
+  getStudentPassword,
+  isIdentifierTaken,
+  setAccountPassword,
+} from '@/lib/auth';
+import { downloadClassRosterPdf } from '@/lib/classPdf';
 import { isSafeHttpUrl, isSafeMediaUrl } from '@/lib/storage';
 import {
   createClassInDb,
@@ -38,6 +47,7 @@ import {
   IconGauge,
   IconGallery,
   IconInbox,
+  IconMail,
   IconMegaphone,
   IconOpenBook,
   IconTrashRestore,
@@ -48,6 +58,7 @@ export type Track = 'ecole' | 'renforcement';
 const nav: NavEntry[] = [
   { id: 'overview', label: 'Vue générale', icon: <IconGauge /> },
   { id: 'messenger', label: 'Messagerie', icon: <IconChat /> },
+  { id: 'mailbox', label: 'Boîte mail', icon: <IconMail /> },
   { id: 'accounts', label: 'Comptes', icon: <IconAccountId /> },
   { id: 'classes', label: 'Classes', icon: <IconOpenBook /> },
   { id: 'requests', label: 'Demandes', icon: <IconInbox /> },
@@ -83,7 +94,9 @@ async function provisionSchoolAccount(params: {
   startSeq: number;
 }): Promise<{ identifiant: string; password: string }> {
   const prefix = params.role === 'student' ? 'ETU' : 'ENS';
-  const password = params.password?.trim() ? params.password.trim() : generateUniquePassword();
+  const password = params.role === 'student'
+    ? DEFAULT_STUDENT_PASSWORD
+    : (params.password?.trim() ? params.password.trim() : generateUniquePassword());
   let seq = params.startSeq;
   let identifiant = `${prefix}-${String(seq).padStart(4, '0')}`;
   for (let attempt = 0; attempt < 50; attempt++) {
@@ -131,6 +144,7 @@ export default function AdminApp({ profile }: { profile: Profile }) {
   const handleNavigate = (id: string): void => {
     setActive(id);
     setSubPage(null);
+    if (id === 'classes') setFocusedClassId(null);
     setNavTick((n) => n + 1);
   };
   const [students, setStudents] = useState<Profile[]>([]);
@@ -262,6 +276,26 @@ export default function AdminApp({ profile }: { profile: Profile }) {
       />
     ),
     messenger: <Messenger profile={profile} resetSignal={navTick} onConversationChange={setSubPage} />,
+    mailbox: (
+      <Mailbox
+        profile={profile}
+        classes={classes}
+        recipients={students.map((st) => ({
+          id: st.id,
+          full_name: st.full_name,
+          role: 'student',
+          detail: st.class_id ? classNameOf(st.class_id) : 'Élève',
+          class_id: st.class_id ?? null,
+          class_name: st.class_id ? classNameOf(st.class_id) : 'Sans classe',
+          identifiant: st.identifiant ?? identifierOf(st.email),
+          avatar: st.avatar ?? null,
+        }))}
+        subtitle="Échanges texte uniquement avec les élèves"
+        emptyRecipientsText="Aucun élève inscrit pour le moment."
+        resetSignal={navTick}
+        onDetailChange={setSubPage}
+      />
+    ),
     accounts: (
       <AccountsScreen
         students={students}
@@ -284,6 +318,7 @@ export default function AdminApp({ profile }: { profile: Profile }) {
         teachers={teachers}
         selectedClassId={focusedClassId}
         onSelectClass={setFocusedClassId}
+        onClassLabelChange={setSubPage}
         onNewStudentInClass={(classId, track) =>
           setCreated({
             identifiant: '',
@@ -325,7 +360,7 @@ export default function AdminApp({ profile }: { profile: Profile }) {
         }}
       />
     ),
-    gallery: <GalleryAdmin />,
+    gallery: <GalleryAdmin canDelete={profile.role === 'admin'} />,
     contact: <ContactAdmin />,
     trash: <TrashAdmin />,
   };
@@ -584,7 +619,7 @@ function AdminOverview({
 
 /* =============== Galerie =============== */
 
-function GalleryAdmin() {
+function GalleryAdmin({ canDelete = false }: { canDelete?: boolean }) {
   const [items, setItems] = useState<GalleryItem[] | null>(null);
   const [editing, setEditing] = useState<GalleryItem | null>(null);
   const [creating, setCreating] = useState(false);
@@ -672,6 +707,7 @@ function GalleryAdmin() {
   };
 
   const remove = (item: GalleryItem): void => {
+    if (!canDelete) return;
     void (async () => {
       const message = await deleteWithTrash('gallery_items', item.id);
       if (message) setError(message);
@@ -709,7 +745,9 @@ function GalleryAdmin() {
                   <td className="table-actions">
                     <button className="btn btn-small" type="button" onClick={() => openEdit(item)}>Modifier</button>
                     <button className="btn btn-small" type="button" onClick={() => toggleActive(item)}>{item.active ? 'Masquer' : 'Afficher'}</button>
-                    <button className="btn btn-danger btn-small" type="button" onClick={() => setToTrash(item)}>Corbeille</button>
+                    {canDelete && (
+                      <button className="btn btn-danger btn-small" type="button" onClick={() => setToTrash(item)}>Corbeille</button>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -1301,7 +1339,7 @@ function AccountsScreen({
                         <ArrowLeftRight size={13} /> Classe / Voie
                       </button>
                       <button className="btn btn-small" type="button" onClick={() => onRename(item)}><Pencil size={13} /> Nom</button>
-                      <button className="btn btn-small" type="button" onClick={() => onChangePassword(item)}><KeyRound size={13} /> Mot de passe</button>
+                      <button className="btn btn-small" type="button" onClick={() => onChangePassword(item)}><Eye size={13} /> Voir mot de passe</button>
                       <button className="btn btn-danger btn-small" type="button" onClick={() => setToDelete(item)} aria-label={`Supprimer ${item.full_name}`}>
                         <Trash2 size={13} />
                       </button>
@@ -1336,6 +1374,7 @@ function ClassesScreen({
   teachers,
   selectedClassId,
   onSelectClass,
+  onClassLabelChange,
   onNewStudentInClass,
   onEditPlacement,
   onRename,
@@ -1348,6 +1387,7 @@ function ClassesScreen({
   teachers: Profile[];
   selectedClassId: string | null;
   onSelectClass: (id: string | null) => void;
+  onClassLabelChange?: (label: string | null) => void;
   onNewStudentInClass: (classId: string, track: Track) => void;
   onEditPlacement: (student: Profile) => void;
   onRename: (profile: Profile) => void;
@@ -1367,9 +1407,14 @@ function ClassesScreen({
   const [teacherMap, setTeacherMap] = useState<Record<string, string[]>>({});
 
   const activeClass = useMemo(
-    () => classes.find((c) => c.id === selectedClassId) ?? classes[0] ?? null,
+    () => (selectedClassId ? classes.find((c) => c.id === selectedClassId) ?? null : null),
     [classes, selectedClassId],
   );
+
+  useEffect(() => {
+    onClassLabelChange?.(activeClass ? activeClass.name : null);
+    setTrackFilter('all');
+  }, [activeClass, onClassLabelChange]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1458,112 +1503,121 @@ function ClassesScreen({
 
   return (
     <>
-      <PageHeader
-        title="Classes"
-        action={
-          <button className="btn btn-primary" type="button" onClick={() => { setClassError(null); setNewClassName(''); setCreatingClass(true); }}>
-            <Plus size={15} /> Nouvelle classe
-          </button>
-        }
-      />
+      {!activeClass ? (
+        <>
+          <PageHeader
+            title="Classes"
+            subtitle="Sélectionnez une classe pour consulter ses élèves, ses identifiants et son export PDF."
+            action={
+              <button className="btn btn-primary" type="button" onClick={() => { setClassError(null); setNewClassName(''); setCreatingClass(true); }}>
+                <Plus size={15} /> Nouvelle classe
+              </button>
+            }
+          />
 
-      {classes.length === 0 ? (
-        <EmptyState icon={<IconOpenBook size={24} />} title="Aucune classe" />
+          {classes.length === 0 ? (
+            <EmptyState icon={<IconOpenBook size={24} />} title="Aucune classe" />
+          ) : (
+            <div className="settings-menu-list classes-menu-list" role="navigation" aria-label="Liste des classes">
+              {classes.map((cls) => {
+                const clsStudents = students.filter((s) => s.class_id === cls.id);
+                const cCount = clsStudents.filter((s) => s.track !== 'renforcement').length;
+                const rCount = clsStudents.filter((s) => s.track === 'renforcement').length;
+                const total = clsStudents.length;
+                const teachersLabel = (teacherMap[cls.id]?.length ?? 0) > 0
+                  ? `Prof. : ${teacherMap[cls.id].join(', ')}`
+                  : 'Aucun professeur';
+                return (
+                  <button
+                    key={cls.id}
+                    type="button"
+                    className="settings-menu-card"
+                    onClick={() => onSelectClass(cls.id)}
+                  >
+                    <span className="settings-menu-icon" aria-hidden="true">
+                      <IconOpenBook size={18} />
+                    </span>
+                    <span className="settings-menu-body">
+                      <strong>{cls.name}</strong>
+                      <span>
+                        {levelLabelOf(cls.level)} · {total} {total > 1 ? 'élèves' : 'élève'} ({cCount} en cours, {rCount} renforcement) · {teachersLabel}
+                      </span>
+                    </span>
+                    <ChevronRight size={17} className="settings-menu-arrow" aria-hidden="true" />
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </>
       ) : (
         <>
-          <div className="classes-grid">
-            {classes.map((cls) => {
-              const clsStudents = students.filter((s) => s.class_id === cls.id);
-              const cCount = clsStudents.filter((s) => s.track !== 'renforcement').length;
-              const rCount = clsStudents.filter((s) => s.track === 'renforcement').length;
-              const total = clsStudents.length;
-              const cPct = total > 0 ? (cCount / total) * 100 : 0;
-              const rPct = total > 0 ? (rCount / total) * 100 : 0;
-              const isSelected = activeClass?.id === cls.id;
-              return (
-                <button
-                  key={cls.id}
-                  type="button"
-                  className={isSelected ? 'class-card on' : 'class-card'}
-                  onClick={() => onSelectClass(cls.id)}
-                >
-                  <div className="class-card-head">
-                    <strong>{cls.name}</strong>
-                    <span>{levelLabelOf(cls.level)}</span>
-                  </div>
-                  <div className="class-card-stats">
-                    <div className="class-card-stat">
-                      <span>En cours</span>
-                      <strong>{cCount}</strong>
-                    </div>
-                    <div className="class-card-stat">
-                      <span>Renforcement</span>
-                      <strong>{rCount}</strong>
-                    </div>
-                  </div>
-                  <div className="track-split-bar" aria-hidden="true">
-                    {total > 0 && (
-                      <>
-                        <span className="track-split-course" style={{ width: `${cPct}%` }} />
-                        <span className="track-split-reinf" style={{ width: `${rPct}%` }} />
-                      </>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+          <button
+            type="button"
+            className="class-back-link"
+            onClick={() => onSelectClass(null)}
+          >
+            <ChevronLeft size={15} /> Toutes les classes
+          </button>
 
-          {activeClass && (
-            <div className="panel table-wrap">
-              <div className="table-header" style={{ flexWrap: 'wrap' }}>
-                <div>
-                  <h2>{activeClass.name}</h2>
-                  <MetaLine
-                    items={[
-                      levelLabelOf(activeClass.level),
-                      `${activeCourse} en cours`,
-                      `${activeReinf} en renforcement`,
-                      (teacherMap[activeClass.id]?.length ?? 0) > 0
-                        ? `Prof. : ${teacherMap[activeClass.id].join(', ')}`
-                        : 'Aucun professeur attribué',
-                    ]}
-                  />
-                </div>
-                <div className="table-actions">
-                  <FilterTabs
-                    label="Filtrer par voie"
-                    value={trackFilter}
-                    onChange={setTrackFilter}
-                    options={[
-                      { id: 'all', label: 'Tous', count: activeStudents.length },
-                      { id: 'ecole', label: 'En cours', count: activeCourse },
-                      { id: 'renforcement', label: 'En renforcement', count: activeReinf },
-                    ]}
-                  />
+          <PageHeader
+            title={activeClass.name}
+            subtitle={`${levelLabelOf(activeClass.level)} · ${activeCourse} en cours · ${activeReinf} en renforcement · ${
+              (teacherMap[activeClass.id]?.length ?? 0) > 0
+                ? `Prof. : ${teacherMap[activeClass.id].join(', ')}`
+                : 'Aucun professeur attribué'
+            }`}
+            action={
+              <div className="table-actions">
+                <button
+                  className="btn btn-small"
+                  type="button"
+                  onClick={() => downloadClassRosterPdf(activeClass.name, activeStudents)}
+                  title={`Télécharger la liste PDF de ${activeClass.name}`}
+                >
+                  <Download size={14} /> Télécharger PDF
+                </button>
+                <button
+                  className="btn btn-primary btn-small"
+                  type="button"
+                  onClick={() =>
+                    onNewStudentInClass(
+                      activeClass.id,
+                      trackFilter === 'renforcement' ? 'renforcement' : 'ecole',
+                    )
+                  }
+                >
+                  <Plus size={14} /> Ajouter un élève
+                </button>
+                {activeStudents.length === 0 && (
                   <button
-                    className="btn btn-primary btn-small"
+                    className="btn btn-danger btn-small"
                     type="button"
-                    onClick={() =>
-                      onNewStudentInClass(
-                        activeClass.id,
-                        trackFilter === 'renforcement' ? 'renforcement' : 'ecole',
-                      )
-                    }
+                    onClick={() => setClassToDelete(activeClass)}
                   >
-                    <Plus size={14} /> Ajouter un élève
+                    <Trash2 size={14} /> Supprimer
                   </button>
-                  {activeStudents.length === 0 && (
-                    <button
-                      className="btn btn-danger btn-small"
-                      type="button"
-                      onClick={() => setClassToDelete(activeClass)}
-                    >
-                      <Trash2 size={14} /> Supprimer
-                    </button>
-                  )}
-                </div>
+                )}
               </div>
+            }
+          />
+
+          <div className="panel table-wrap">
+            <div className="table-header" style={{ flexWrap: 'wrap' }}>
+              <h2>Élèves de {activeClass.name}</h2>
+              <div className="table-actions">
+                <FilterTabs
+                  label="Filtrer par voie"
+                  value={trackFilter}
+                  onChange={setTrackFilter}
+                  options={[
+                    { id: 'all', label: 'Tous', count: activeStudents.length },
+                    { id: 'ecole', label: 'En cours', count: activeCourse },
+                    { id: 'renforcement', label: 'En renforcement', count: activeReinf },
+                  ]}
+                />
+              </div>
+            </div>
 
               {filteredRoster.length === 0 ? (
                 <EmptyState
@@ -1601,7 +1655,7 @@ function ClassesScreen({
                             <ArrowLeftRight size={13} /> Classe / Voie
                           </button>
                           <button className="btn btn-small" type="button" onClick={() => onRename(item)}><Pencil size={13} /> Nom</button>
-                          <button className="btn btn-small" type="button" onClick={() => onChangePassword(item)}><KeyRound size={13} /> Mot de passe</button>
+                          <button className="btn btn-small" type="button" onClick={() => onChangePassword(item)}><Eye size={13} /> Voir mot de passe</button>
                           <button className="btn btn-danger btn-small" type="button" onClick={() => setStudentToDelete(item)} aria-label={`Supprimer ${item.full_name}`}>
                             <Trash2 size={13} />
                           </button>
@@ -1612,7 +1666,6 @@ function ClassesScreen({
                 </table>
               )}
             </div>
-          )}
         </>
       )}
 
@@ -2002,6 +2055,8 @@ function AccountForm({
   onCreated: (identifiant: string, password: string, fullName: string) => void;
 }) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
   const [fullName, setFullName] = useState('');
   const [initialPassword, setInitialPassword] = useState(() => generateUniquePassword());
   const [role, setRole] = useState<'student' | 'teacher'>('student');
@@ -2014,6 +2069,8 @@ function AccountForm({
   useEffect(() => {
     if (open) {
       setStep(1);
+      setFirstName('');
+      setLastName('');
       setFullName('');
       setInitialPassword(generateUniquePassword());
       setRole('student');
@@ -2026,8 +2083,13 @@ function AccountForm({
 
   if (!open) return null;
 
+  const effectiveFullName = role === 'student'
+    ? `${firstName.trim()} ${lastName.trim()}`.replace(/\s+/g, ' ').trim()
+    : fullName.trim();
+  const effectiveInitialPassword = role === 'student' ? DEFAULT_STUDENT_PASSWORD : initialPassword.trim();
+
   const submit = async (): Promise<void> => {
-    if (initialPassword.trim().length < 4) {
+    if (effectiveInitialPassword.length < 4) {
       setError('4 caractères minimum.');
       return;
     }
@@ -2036,14 +2098,14 @@ function AccountForm({
     try {
       const account = await provisionSchoolAccount({
         role,
-        fullName: fullName.trim(),
-        password: initialPassword.trim(),
+        fullName: effectiveFullName,
+        password: effectiveInitialPassword,
         classId: role === 'student' ? classId : null,
         track: role === 'student' ? track : null,
         subject: role === 'teacher' ? (subject.trim() || null) : null,
         startSeq: role === 'student' ? nextStudentSeq : nextTeacherSeq,
       });
-      onCreated(account.identifiant, account.password, fullName.trim());
+      onCreated(account.identifiant, account.password, effectiveFullName);
     } catch {
       setError('Création impossible.');
     } finally {
@@ -2053,9 +2115,12 @@ function AccountForm({
 
   const totalSteps = role === 'student' ? 3 : 2;
   const isFinalStep = step === totalSteps;
+  const nameValid = role === 'student'
+    ? firstName.trim().length >= 1 && lastName.trim().length >= 1
+    : fullName.trim().length >= 2;
   const canNext =
     step === 1 ||
-    (step === 2 && fullName.trim().length >= 2 && initialPassword.trim().length >= 4) ||
+    (step === 2 && nameValid && effectiveInitialPassword.length >= 4) ||
     (step === 3 && (role !== 'student' || classId !== ''));
 
   const selectedClassName = classes.find((c) => c.id === classId)?.name ?? '';
@@ -2098,30 +2163,62 @@ function AccountForm({
 
       {step === 2 && (
         <>
-          <div className="form-grid">
-            <Field label="Nom complet">
-              <input required value={fullName} onChange={(event) => setFullName(event.target.value)} placeholder="Prénom et nom" autoFocus />
-            </Field>
-            <Field label="Mot de passe initial" hint="unique par compte">
-              <div style={{ display: 'flex', gap: 6 }}>
-                <input
-                  required
-                  value={initialPassword}
-                  onChange={(event) => setInitialPassword(event.target.value)}
-                  spellCheck={false}
-                />
-                <button
-                  type="button"
-                  className="btn btn-small"
-                  onClick={() => setInitialPassword(generateUniquePassword())}
-                  aria-label="Générer un mot de passe"
-                  title="Générer un mot de passe"
-                >
-                  <RefreshCw size={14} />
-                </button>
+          {role === 'student' ? (
+            <>
+              <div className="form-grid">
+                <Field label="Prénom">
+                  <input
+                    required
+                    value={firstName}
+                    onChange={(event) => setFirstName(event.target.value)}
+                    placeholder="Ex. Awa"
+                    autoFocus
+                  />
+                </Field>
+                <Field label="Nom">
+                  <input
+                    required
+                    value={lastName}
+                    onChange={(event) => setLastName(event.target.value)}
+                    placeholder="Ex. Sow"
+                  />
+                </Field>
               </div>
-            </Field>
-          </div>
+              <Field label="Mot de passe initial" hint="par défaut · modifiable par l’élève">
+                <input
+                  readOnly
+                  value={DEFAULT_STUDENT_PASSWORD}
+                  spellCheck={false}
+                  style={{ opacity: 0.9 }}
+                />
+              </Field>
+            </>
+          ) : (
+            <div className="form-grid">
+              <Field label="Nom complet">
+                <input required value={fullName} onChange={(event) => setFullName(event.target.value)} placeholder="Prénom et nom" autoFocus />
+              </Field>
+              <Field label="Mot de passe initial" hint="unique par compte">
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    required
+                    value={initialPassword}
+                    onChange={(event) => setInitialPassword(event.target.value)}
+                    spellCheck={false}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-small"
+                    onClick={() => setInitialPassword(generateUniquePassword())}
+                    aria-label="Générer un mot de passe"
+                    title="Générer un mot de passe"
+                  >
+                    <RefreshCw size={14} />
+                  </button>
+                </div>
+              </Field>
+            </div>
+          )}
           {role === 'student' ? (
             <Field label="Voie">
               <TrackChoiceCards value={track} onChange={setTrack} />
@@ -2149,7 +2246,7 @@ function AccountForm({
             onToggle={(id) => setClassId(id)}
           />
           <div className="selection-summary">
-            <span>{fullName.trim()} · {track === 'renforcement' ? 'En renforcement' : 'En cours'}</span>
+            <span>{effectiveFullName} · {track === 'renforcement' ? 'En renforcement' : 'En cours'}</span>
             <strong>{selectedClassName || 'Sélectionnez une classe'}</strong>
           </div>
         </>
@@ -2515,7 +2612,98 @@ function RenameModal({ profile, onClose, onSaved }: {
   );
 }
 
+function StudentPasswordViewModal({ profile, onClose }: {
+  profile: Profile;
+  onClose: () => void;
+}) {
+  const displayId = profile.identifiant ?? identifierOf(profile.email);
+  const [loading, setLoading] = useState(true);
+  const [password, setPassword] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [revealed, setRevealed] = useState(true);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setError(null);
+    getStudentPassword(profile.id).then((res) => {
+      if (!alive) return;
+      setPassword(res.password);
+      setError(res.error);
+      setLoading(false);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [profile.id]);
+
+  return (
+    <Modal title={`Mot de passe · ${displayId}`} onClose={onClose}>
+      <p className="modal-sub">{profile.full_name}</p>
+      {loading ? (
+        <p className="modal-sub" style={{ marginTop: 12 }}>Chargement…</p>
+      ) : error ? (
+        <div className="form-error" style={{ marginTop: 12 }}>{error}</div>
+      ) : password ? (
+        <>
+          <div className="cred-box" style={{ marginTop: 12 }}>
+            <div><small>IDENTIFIANT</small><strong>{displayId}</strong></div>
+            <div>
+              <small>MOT DE PASSE ACTUEL</small>
+              <strong>{revealed ? password : '••••••••'}</strong>
+            </div>
+          </div>
+          <p className="modal-sub" style={{ marginTop: 10 }}>
+            Consultation uniquement : seul l’élève peut modifier son mot de passe depuis ses paramètres.
+          </p>
+        </>
+      ) : (
+        <div className="form-notice" style={{ marginTop: 12 }}>
+          Mot de passe personnalisé enregistré avant l’activation de l’affichage. Il deviendra visible dès que l’élève le modifiera depuis ses paramètres.
+        </div>
+      )}
+      <div className="modal-actions">
+        {password && (
+          <>
+            <button
+              className="btn"
+              type="button"
+              onClick={() => setRevealed((v) => !v)}
+            >
+              {revealed ? <EyeOff size={15} /> : <Eye size={15} />}
+              {revealed ? 'Masquer' : 'Afficher'}
+            </button>
+            <button
+              className="btn"
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(`Identifiant : ${displayId}\nMot de passe : ${password}`).catch(() => undefined);
+                setCopied(true);
+              }}
+            >
+              {copied ? <Check size={15} /> : <Copy size={15} />}
+              {copied ? 'Copié' : 'Copier'}
+            </button>
+          </>
+        )}
+        <button className="btn btn-primary" type="button" onClick={onClose}>Fermer</button>
+      </div>
+    </Modal>
+  );
+}
+
 function ChangeAccountPasswordModal({ profile, onClose }: {
+  profile: Profile;
+  onClose: () => void;
+}) {
+  if (profile.role === 'student') {
+    return <StudentPasswordViewModal profile={profile} onClose={onClose} />;
+  }
+  return <ResetTeacherPasswordModal profile={profile} onClose={onClose} />;
+}
+
+function ResetTeacherPasswordModal({ profile, onClose }: {
   profile: Profile;
   onClose: () => void;
 }) {

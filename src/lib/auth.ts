@@ -27,6 +27,9 @@ const DEFAULT_CLASSES = [
 const INITIAL_ADMIN_SALT = 'c7ddedcc138b3d0f2f2835557d9d6e52';
 const INITIAL_ADMIN_HASH = 'fb9e93d9be6b2a1a31f10b8a781284bf7feaefbc2594708579a4164daa0bbe89';
 
+/** Mot de passe initial commun attribué automatiquement à chaque nouvel élève (en minuscules). */
+export const DEFAULT_STUDENT_PASSWORD = 'csse2026';
+
 /* ---------- Session en mémoire ---------- */
 
 let currentProfile: Profile | null = null;
@@ -369,9 +372,10 @@ export async function createSchoolAccountInDb(params: {
   if (await isIdentifierTaken(cleanId)) {
     throw new Error('Cet identifiant existe déjà.');
   }
+  const effectivePassword = params.role === 'student' ? DEFAULT_STUDENT_PASSWORD : params.password;
   const upperId = cleanId.toUpperCase();
   const salt = generateSalt();
-  const hash = hashPassword(params.password, salt);
+  const hash = hashPassword(effectivePassword, salt);
   const initialAvatar = pickRandomCatalogAvatar(params.role);
 
   const batch = writeBatch(db);
@@ -394,12 +398,21 @@ export async function createSchoolAccountInDb(params: {
     role: params.role,
     password_salt: salt,
     password_hash: hash,
+    ...(params.role === 'student' ? { display_password: effectivePassword } : {}),
     updated_at: serverTimestamp(),
   });
   await batch.commit();
 }
 
-export async function setAccountPassword(targetProfile: Pick<Profile, 'id' | 'role' | 'identifiant' | 'email'>, newPassword: string): Promise<string | null> {
+export async function setAccountPassword(
+  targetProfile: Pick<Profile, 'id' | 'role' | 'identifiant' | 'email'>,
+  newPassword: string,
+  options?: { actor?: 'admin' | 'self' },
+): Promise<string | null> {
+  const actor = options?.actor ?? 'admin';
+  if (targetProfile.role === 'student' && actor !== 'self') {
+    return 'Seul l’élève peut modifier son mot de passe.';
+  }
   if (newPassword.length < 4) {
     return '4 caractères minimum.';
   }
@@ -407,6 +420,7 @@ export async function setAccountPassword(targetProfile: Pick<Profile, 'id' | 'ro
   const upperId = (targetProfile.identifiant ?? targetProfile.email.split('@')[0] ?? cleanId).toUpperCase();
   const salt = generateSalt();
   const hash = hashPassword(newPassword, salt);
+  const displayField = targetProfile.role === 'student' ? { display_password: newPassword } : {};
 
   try {
     const credRef = doc(db, 'auth_credentials', cleanId);
@@ -415,6 +429,7 @@ export async function setAccountPassword(targetProfile: Pick<Profile, 'id' | 'ro
       await updateDoc(credRef, {
         password_salt: salt,
         password_hash: hash,
+        ...displayField,
         updated_at: serverTimestamp(),
       });
     } else {
@@ -424,12 +439,41 @@ export async function setAccountPassword(targetProfile: Pick<Profile, 'id' | 'ro
         role: targetProfile.role === 'surveillant' ? 'student' : targetProfile.role,
         password_salt: salt,
         password_hash: hash,
+        ...displayField,
         updated_at: serverTimestamp(),
       });
     }
     return null;
   } catch {
     return 'Le mot de passe n’a pas pu être enregistré.';
+  }
+}
+
+export async function getStudentPassword(studentId: string): Promise<{ password: string | null; error: string | null }> {
+  const cleanId = normalizeIdentifier(studentId);
+  if (!cleanId) {
+    return { password: null, error: 'Identifiant élève invalide.' };
+  }
+  try {
+    const snap = await getDoc(doc(db, 'auth_credentials', cleanId));
+    if (!snap.exists()) {
+      return { password: null, error: 'Aucun identifiant trouvé pour cet élève.' };
+    }
+    const data = snap.data() as Record<string, unknown>;
+    if (data.role !== 'student') {
+      return { password: null, error: 'Action réservée aux comptes élèves.' };
+    }
+    if (typeof data.display_password === 'string' && data.display_password.length > 0) {
+      return { password: data.display_password, error: null };
+    }
+    const salt = String(data.password_salt ?? '');
+    const storedHash = String(data.password_hash ?? '');
+    if (salt && storedHash && constantTimeEqual(hashPassword(DEFAULT_STUDENT_PASSWORD, salt), storedHash)) {
+      return { password: DEFAULT_STUDENT_PASSWORD, error: null };
+    }
+    return { password: null, error: null };
+  } catch {
+    return { password: null, error: 'Impossible de charger le mot de passe pour le moment.' };
   }
 }
 
@@ -471,7 +515,7 @@ export async function updateOwnAvatar(
 
 export async function changePassword(newPassword: string): Promise<string | null> {
   if (!currentProfile) return 'Session expirée.';
-  return setAccountPassword(currentProfile, newPassword);
+  return setAccountPassword(currentProfile, newPassword, { actor: 'self' });
 }
 
 export async function signOut(): Promise<void> {

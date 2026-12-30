@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { onSnapshot } from 'firebase/firestore';
-import { Download, FileText, MessagesSquare, Mic, Paperclip, Pause, Play, Send, Trash2, Users, X } from 'lucide-react';
+import { Copy, Download, FileText, MessagesSquare, Mic, Paperclip, Pause, Play, Send, Trash2, Users, X } from 'lucide-react';
 import UserAvatar from '@/components/UserAvatar';
-import { ConfirmDialog } from '@/components/ui';
+import { Modal } from '@/components/ui';
 import { blobToDataUrl, compressChatImageToWebp } from '@/lib/imageWebp';
 import { createSchoolFileUrl, isSafeMediaUrl, sanitizeDownloadName, uploadStaffAttachment } from '@/lib/storage';
 import { handleFirestoreError, OperationType } from '@/lib/firebase';
@@ -15,10 +15,12 @@ import {
   formatClock,
   formatDayLabel,
   formatDuration,
+  loadHiddenIds,
   loadHistory,
   loadUnread,
   messageInConversation,
   newId,
+  saveHiddenIds,
   saveHistory,
   saveUnread,
   sendStaffMessage,
@@ -57,16 +59,43 @@ export default function Messenger({
   const [active, setActive] = useState<string>(GENERAL);
   const [chatOpen, setChatOpen] = useState(false);
   const [unread, setUnread] = useState<Record<string, number>>(() => loadUnread(profile.id));
+  const [hiddenIds, setHiddenIds] = useState<string[]>(() => loadHiddenIds(profile.id));
   const [staffSearch, setStaffSearch] = useState('');
   const [previewImage, setPreviewImage] = useState<{ src: string; name: string } | null>(null);
+  const [selectedMessage, setSelectedMessage] = useState<ChatMessage | null>(null);
   const [messageToDelete, setMessageToDelete] = useState<ChatMessage | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
 
   const activeRef = useRef(active);
   const scrollRef = useRef<HTMLDivElement>(null);
   const pendingIdsRef = useRef<Set<string>>(new Set());
   const deletedIdsRef = useRef<Set<string>>(new Set());
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = (label: string): void => {
+    setToast(label);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2200);
+  };
+
+  useEffect(() => () => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    saveHiddenIds(profile.id, hiddenIds);
+  }, [hiddenIds, profile.id]);
+
+  useEffect(() => {
+    if (!selectedMessage) return;
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape') setSelectedMessage(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedMessage]);
 
   useEffect(() => {
     setChatOpen(false);
@@ -223,21 +252,68 @@ export default function Messenger({
       });
   };
 
-  const confirmDeleteMessage = async (): Promise<void> => {
+  const canDeleteMessage = (msg: ChatMessage): boolean => {
+    if (isImageMessage(msg)) return profile.role === 'admin';
+    return true;
+  };
+
+  const canDeleteForEveryone = (msg: ChatMessage): boolean => {
+    if (isImageMessage(msg)) return profile.role === 'admin';
+    return msg.from === profile.id || profile.role === 'admin';
+  };
+
+  const copyMessage = async (msg: ChatMessage): Promise<void> => {
+    const content =
+      msg.kind === 'text'
+        ? (msg.text ?? '')
+        : msg.fileName || (isImageMessage(msg) ? 'Photo' : isVideoMessage(msg) ? 'Vidéo' : 'Message vocal');
+    if (!content) {
+      setSelectedMessage(null);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(content);
+      showToast('Message copié');
+    } catch {
+      showToast('Copie impossible');
+    }
+    setSelectedMessage(null);
+  };
+
+  const confirmDeleteForMe = (): void => {
     const target = messageToDelete;
     if (!target) return;
+    if (!canDeleteMessage(target)) {
+      setMessageToDelete(null);
+      return;
+    }
+    setHiddenIds((prev) => (prev.includes(target.id) ? prev : [...prev, target.id]));
+    setMessageToDelete(null);
+    setSelectedMessage(null);
+    showToast('Message supprimé pour vous');
+  };
+
+  const confirmDeleteForEveryone = async (): Promise<void> => {
+    const target = messageToDelete;
+    if (!target) return;
+    if (!canDeleteForEveryone(target)) {
+      setMessageToDelete(null);
+      return;
+    }
     setDeleteBusy(true);
     deletedIdsRef.current.add(target.id);
     setMessages((current) => current.filter((item) => item.id !== target.id));
 
     if (pendingIdsRef.current.has(target.id)) {
       setMessageToDelete(null);
+      setSelectedMessage(null);
       setDeleteBusy(false);
       return;
     }
 
     try {
       await deleteStaffMessage(target.id, target.path);
+      showToast('Message supprimé pour tout le monde');
     } catch {
       deletedIdsRef.current.delete(target.id);
       setMessages((current) =>
@@ -245,8 +321,10 @@ export default function Messenger({
           ? current
           : [...current, target].sort((a, b) => a.at - b.at),
       );
+      showToast('Suppression impossible');
     } finally {
       setMessageToDelete(null);
+      setSelectedMessage(null);
       setDeleteBusy(false);
     }
   };
@@ -254,6 +332,7 @@ export default function Messenger({
   const openConversation = (personId: string): void => {
     setActive(personId);
     setChatOpen(true);
+    setSelectedMessage(null);
     setUnread((current) => {
       const conv = personId === GENERAL ? GENERAL : conversationKey(profile.id, personId);
       if (!current[conv]) return current;
@@ -273,12 +352,18 @@ export default function Messenger({
 
   /* ---------- Rendu ---------- */
 
+  const hiddenSet = useMemo(() => new Set(hiddenIds), [hiddenIds]);
+  const visibleMessages = useMemo(
+    () => messages.filter((msg) => !hiddenSet.has(msg.id)),
+    [messages, hiddenSet],
+  );
+
   const conversation = active === GENERAL ? GENERAL : conversationKey(profile.id, active);
-  const conversationMessages = messages.filter((msg) => messageInConversation(profile.id, conversation, msg));
+  const conversationMessages = visibleMessages.filter((msg) => messageInConversation(profile.id, conversation, msg));
 
   const lastFor = (conv: string): ChatMessage | undefined => {
     let found: ChatMessage | undefined;
-    for (const msg of messages) {
+    for (const msg of visibleMessages) {
       if (messageInConversation(profile.id, conv, msg)) found = msg;
     }
     return found;
@@ -353,14 +438,55 @@ export default function Messenger({
       </aside>
 
       <section className={`msgr-chat${chatOpen ? ' open' : ''}`} aria-label="Conversation">
+        {selectedMessage && (
+          <div className="msg-action-bar" role="toolbar" aria-label="Actions du message">
+            <span className="msg-action-label">
+              {selectedMessage.kind === 'text'
+                ? 'Message sélectionné'
+                : isImageMessage(selectedMessage)
+                  ? 'Photo sélectionnée'
+                  : 'Pièce jointe sélectionnée'}
+            </span>
+            <div className="msg-action-buttons">
+              <button
+                type="button"
+                className="btn btn-small"
+                onClick={() => void copyMessage(selectedMessage)}
+              >
+                <Copy size={14} /> Copier
+              </button>
+              {canDeleteMessage(selectedMessage) && (
+                <button
+                  type="button"
+                  className="btn btn-danger btn-small"
+                  onClick={() => {
+                    setMessageToDelete(selectedMessage);
+                    setSelectedMessage(null);
+                  }}
+                >
+                  <Trash2 size={14} /> Supprimer
+                </button>
+              )}
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setSelectedMessage(null)}
+                aria-label="Annuler la sélection"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+        )}
+
         <MessageStream
           profile={profile}
           people={people ?? []}
           messages={conversationMessages}
           scrollRef={scrollRef}
-          isGeneral={active === GENERAL}
+          selectedId={selectedMessage?.id ?? null}
           onPreviewImage={(src, name) => setPreviewImage({ src, name })}
-          onRequestDelete={setMessageToDelete}
+          onSelectMessage={(msg) => setSelectedMessage((cur) => (cur?.id === msg.id ? null : msg))}
         />
 
         {sendError && (
@@ -410,18 +536,54 @@ export default function Messenger({
         </div>
       )}
 
-      <ConfirmDialog
-        open={messageToDelete !== null}
-        title="Supprimer ce message ?"
-        message="Ce message sera retiré de la conversation pour tout le monde."
-        confirmLabel="Supprimer"
-        danger
-        busy={deleteBusy}
-        onConfirm={() => void confirmDeleteMessage()}
-        onClose={() => {
-          if (!deleteBusy) setMessageToDelete(null);
-        }}
-      />
+      {messageToDelete && (
+        <Modal
+          title="Supprimer ce message ?"
+          onClose={() => {
+            if (!deleteBusy) setMessageToDelete(null);
+          }}
+        >
+          <p className="modal-sub">
+            {isImageMessage(messageToDelete)
+              ? 'Choisissez comment supprimer cette photo.'
+              : 'Choisissez si vous souhaitez retirer ce message uniquement pour vous ou pour tout le monde.'}
+          </p>
+          <div className="msg-delete-options">
+            {canDeleteForEveryone(messageToDelete) && (
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={deleteBusy}
+                onClick={() => void confirmDeleteForEveryone()}
+              >
+                <Trash2 size={15} /> {deleteBusy ? 'Suppression…' : 'Supprimer pour tout le monde'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn"
+              disabled={deleteBusy}
+              onClick={confirmDeleteForMe}
+            >
+              Supprimer pour moi
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={deleteBusy}
+              onClick={() => setMessageToDelete(null)}
+            >
+              Annuler
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {toast && (
+        <div className="msg-toast" role="status" aria-live="polite">
+          {toast}
+        </div>
+      )}
     </div>
   );
 }
@@ -433,17 +595,17 @@ function MessageStream({
   people,
   messages,
   scrollRef,
-  isGeneral,
+  selectedId,
   onPreviewImage,
-  onRequestDelete,
+  onSelectMessage,
 }: {
   profile: Profile;
   people: Profile[];
   messages: ChatMessage[];
   scrollRef: RefObject<HTMLDivElement>;
-  isGeneral: boolean;
+  selectedId: string | null;
   onPreviewImage: (src: string, name: string) => void;
-  onRequestDelete: (msg: ChatMessage) => void;
+  onSelectMessage: (msg: ChatMessage) => void;
 }) {
   const rows: ReactNode[] = [];
   let lastDay = '';
@@ -470,11 +632,11 @@ function MessageStream({
         msg={msg}
         senderProfile={senderProfile}
         mine={mine}
-        canDelete={mine || profile.role === 'admin'}
+        selected={selectedId === msg.id}
         grouped={grouped}
-        showSender={isGeneral && !mine}
+        showSender={!mine && !grouped}
         onPreviewImage={onPreviewImage}
-        onDelete={() => onRequestDelete(msg)}
+        onSelect={() => onSelectMessage(msg)}
       />,
     );
   });
@@ -493,30 +655,76 @@ function BubbleRow({
   msg,
   senderProfile,
   mine,
-  canDelete,
+  selected,
   grouped,
   showSender,
   onPreviewImage,
-  onDelete,
+  onSelect,
 }: {
   msg: ChatMessage;
   senderProfile: Pick<Profile, 'id' | 'full_name' | 'role' | 'avatar'>;
   mine: boolean;
-  canDelete: boolean;
+  selected: boolean;
   grouped: boolean;
   showSender: boolean;
   onPreviewImage: (src: string, name: string) => void;
-  onDelete: () => void;
+  onSelect: () => void;
 }) {
   const mediaOnly = msg.kind === 'file' && (isImageMessage(msg) || isVideoMessage(msg));
+  const isGroupStart = !grouped;
+  const pressTimerRef = useRef<number | null>(null);
+  const longPressedRef = useRef(false);
+
+  const startPress = (): void => {
+    longPressedRef.current = false;
+    if (pressTimerRef.current) window.clearTimeout(pressTimerRef.current);
+    pressTimerRef.current = window.setTimeout(() => {
+      longPressedRef.current = true;
+      onSelect();
+    }, 450);
+  };
+
+  const cancelPress = (): void => {
+    if (pressTimerRef.current) {
+      window.clearTimeout(pressTimerRef.current);
+      pressTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => cancelPress, []);
 
   return (
-    <div className={`bubble-row${mine ? ' bubble-row-me' : ''}`} style={grouped ? { marginTop: 8 } : undefined}>
-      {!mine && showSender ? (
-        <UserAvatar profile={senderProfile} size={26} radius={6} />
-      ) : null}
+    <div
+      className={`bubble-row${mine ? ' bubble-row-me' : ' bubble-row-other'}${selected ? ' bubble-row-selected' : ''}${grouped ? ' bubble-row-grouped' : ''}`}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        onSelect();
+      }}
+      onTouchStart={startPress}
+      onTouchEnd={cancelPress}
+      onTouchMove={cancelPress}
+      onTouchCancel={cancelPress}
+      onClick={() => {
+        if (longPressedRef.current) {
+          longPressedRef.current = false;
+          return;
+        }
+        if (msg.kind === 'text' || selected) {
+          onSelect();
+        }
+      }}
+    >
+      {!mine && (
+        showSender ? (
+          <div className="bubble-avatar">
+            <UserAvatar profile={senderProfile} size={28} radius={7} />
+          </div>
+        ) : (
+          <span className="bubble-avatar-spacer" aria-hidden="true" />
+        )
+      )}
       <div className="bubble">
-        <div className={`bubble-body${mediaOnly ? ' bubble-body-media' : ''}`}>
+        <div className={`bubble-body${mediaOnly ? ' bubble-body-media' : ''}${isGroupStart && !mediaOnly ? ' bubble-body-tail' : ''}`}>
           {showSender ? <span className={`bubble-sender${mediaOnly ? ' bubble-sender-media' : ''}`}>{msg.name}</span> : null}
           {msg.kind === 'text' && <span>{msg.text}</span>}
           {msg.kind === 'file' && <FileBubble msg={msg} onPreviewImage={onPreviewImage} />}
@@ -524,17 +732,6 @@ function BubbleRow({
         </div>
         <span className="bubble-meta">
           <span>{formatClock(msg.at)}</span>
-          {canDelete && (
-            <button
-              type="button"
-              className="bubble-delete-btn"
-              onClick={onDelete}
-              title="Supprimer ce message"
-              aria-label="Supprimer ce message"
-            >
-              <Trash2 size={12} />
-            </button>
-          )}
         </span>
       </div>
     </div>

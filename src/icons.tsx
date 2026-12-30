@@ -14,6 +14,7 @@ import {
   LayoutDashboard,
   LockKeyhole,
   LogOut,
+  Mail,
   Megaphone,
   MessagesSquare,
   MonitorPlay,
@@ -71,6 +72,7 @@ export const IconSpeaker = (p: IconProps) => <Bell {...iconProps(p)} />;
 
 export const IconSliders = (p: IconProps) => <Settings {...iconProps(p)} />;
 export const IconChat = (p: IconProps) => <MessagesSquare {...iconProps(p)} />;
+export const IconMail = (p: IconProps) => <Mail {...iconProps(p)} />;
 
 /* ---------- Site public & utilitaires ---------- */
 

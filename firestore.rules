@@ -46,9 +46,9 @@ service cloud.firestore {
           val.matches('^https?://[^\\s]+$')
           || val.matches('^media:[a-zA-Z0-9_\\-]+$')
           || val.matches('^staff/[a-zA-Z0-9_.\\-/]+$')
-          || val.matches('^data:image/(webp|jpeg|png|gif);base64,[A-Za-z0-9+/=]+$')
-          || val.matches('^data:audio/(webm|mp4|mpeg|ogg);base64,[A-Za-z0-9+/=]+$')
-          || val.matches('^data:video/(mp4|webm|ogg|quicktime);base64,[A-Za-z0-9+/=]+$')
+          || val.matches('^data:image/(webp|jpeg|png|gif|bmp|avif);base64,[A-Za-z0-9+/=]+$')
+          || val.matches('^data:audio/(webm|mp4|mpeg|mp3|ogg|wav|x-wav|aac|x-m4a|opus)(; ?[a-zA-Z0-9._-]+=[a-zA-Z0-9.,_\\-]+){0,4};base64,[A-Za-z0-9+/=]+$')
+          || val.matches('^data:video/(mp4|webm|ogg|quicktime|x-m4v)(; ?[a-zA-Z0-9._-]+=[a-zA-Z0-9.,_\\-]+){0,4};base64,[A-Za-z0-9+/=]+$')
           || val.matches('^data:application/pdf;base64,[A-Za-z0-9+/=]+$')
           || val.matches('^data:application/msword;base64,[A-Za-z0-9+/=]+$')
           || val.matches('^data:application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document;base64,[A-Za-z0-9+/=]+$')
@@ -60,12 +60,13 @@ service cloud.firestore {
 
     function isValidCredential(data) {
       return data.keys().hasAll(['id', 'identifiant', 'role', 'password_salt', 'password_hash', 'updated_at'])
-        && data.keys().hasOnly(['id', 'identifiant', 'role', 'password_salt', 'password_hash', 'updated_at'])
+        && data.keys().hasOnly(['id', 'identifiant', 'role', 'password_salt', 'password_hash', 'updated_at', 'display_password'])
         && isValidId(data.id)
         && data.identifiant is string && data.identifiant.size() >= 2 && data.identifiant.size() <= 64
         && data.role in ['admin', 'teacher', 'student']
         && data.password_salt is string && data.password_salt.size() >= 16 && data.password_salt.size() <= 128
         && data.password_hash is string && data.password_hash.size() >= 32 && data.password_hash.size() <= 128
+        && (!('display_password' in data) || data.display_password == null || (data.display_password is string && data.display_password.size() >= 4 && data.display_password.size() <= 128))
         && data.updated_at is timestamp;
     }
 
@@ -299,6 +300,37 @@ service cloud.firestore {
         && (!('fileName' in data) || isOptionalString(data.fileName, 255))
         && (!('duration' in data) || data.duration == null || data.duration is number)
         && data.at is number;
+    }
+
+    function isValidMailMessage(data) {
+      return data.keys().hasAll([
+          'thread_id', 'from_id', 'from_name', 'from_role',
+          'to_id', 'to_name', 'to_role', 'subject', 'body',
+          'read_by_recipient', 'deleted_by_sender', 'deleted_by_recipient', 'created_at'
+        ])
+        && data.keys().hasOnly([
+          'thread_id', 'from_id', 'from_name', 'from_role',
+          'to_id', 'to_name', 'to_role', 'subject', 'body', 'priority',
+          'read_by_recipient', 'deleted_by_sender', 'deleted_by_recipient', 'created_at'
+        ])
+        && isValidId(data.thread_id)
+        && isValidId(data.from_id)
+        && data.from_name is string && data.from_name.size() >= 1 && data.from_name.size() <= 120
+        && data.from_role in ['admin', 'teacher', 'student']
+        && isValidId(data.to_id)
+        && data.to_name is string && data.to_name.size() >= 1 && data.to_name.size() <= 120
+        && data.to_role in ['admin', 'teacher', 'student']
+        && (
+          (data.from_role == 'student' && data.to_role in ['teacher', 'admin'])
+          || (data.to_role == 'student' && data.from_role in ['teacher', 'admin'])
+        )
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 160
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 4000
+        && (!('priority' in data) || data.priority in ['normal', 'important', 'urgent', 'info', 'rappel'])
+        && data.read_by_recipient is bool
+        && data.deleted_by_sender is bool
+        && data.deleted_by_recipient is bool
+        && data.created_at is timestamp;
     }
 
     function isValidSchoolMedia(data) {
@@ -589,6 +621,32 @@ service cloud.firestore {
       allow list: if resource.data.at >= 0;
       allow create: if isValidId(messageId) && isValidStaffMessage(incoming());
       allow delete: if isValidId(messageId);
+    }
+
+    match /mail_messages/{mailId} {
+      allow get: if isValidId(mailId);
+      allow list: if resource.data.from_id is string || resource.data.to_id is string;
+      allow create: if isValidId(mailId)
+        && isValidMailMessage(incoming())
+        && incoming().read_by_recipient == false
+        && incoming().deleted_by_sender == false
+        && incoming().deleted_by_recipient == false
+        && incoming().created_at == request.time;
+      allow update: if isValidId(mailId)
+        && isValidMailMessage(incoming())
+        && incoming().thread_id == existing().thread_id
+        && incoming().from_id == existing().from_id
+        && incoming().from_role == existing().from_role
+        && incoming().to_id == existing().to_id
+        && incoming().to_role == existing().to_role
+        && incoming().subject == existing().subject
+        && incoming().body == existing().body
+        && (!('priority' in existing()) || incoming().priority == existing().priority)
+        && incoming().created_at == existing().created_at
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'read_by_recipient', 'deleted_by_sender', 'deleted_by_recipient'
+        ]);
+      allow delete: if isValidId(mailId);
     }
 
     match /school_media/{mediaId} {
