@@ -1,0 +1,661 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Global Hardened Helpers ----------
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOptionalString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isSafeHttpUrl(val, maxLen) {
+      return val is string && val.size() >= 8 && val.size() <= maxLen && val.matches('^https?://[^\\s]+$');
+    }
+
+    function isSafeAttachmentRef(val, maxLen) {
+      return val == null || (
+        val is string && val.size() <= maxLen && (
+          val.matches('^https?://[^\\s]+$')
+          || val.matches('^media:[a-zA-Z0-9_\\-]+$')
+          || val.matches('^(exercises|submissions|videos|courses|practice_exercises|evaluations|staff)/[a-zA-Z0-9_.\\-/]+$')
+        )
+      );
+    }
+
+    function isSafeStaffMessagePath(val) {
+      return val == null || (
+        val is string && val.size() <= 850000 && (
+          val.matches('^https?://[^\\s]+$')
+          || val.matches('^media:[a-zA-Z0-9_\\-]+$')
+          || val.matches('^staff/[a-zA-Z0-9_.\\-/]+$')
+          || val.matches('^data:image/(webp|jpeg|png|gif|bmp|avif);base64,[A-Za-z0-9+/=]+$')
+          || val.matches('^data:audio/(webm|mp4|mpeg|mp3|ogg|wav|x-wav|aac|x-m4a|opus)(; ?[a-zA-Z0-9._-]+=[a-zA-Z0-9.,_\\-]+){0,4};base64,[A-Za-z0-9+/=]+$')
+          || val.matches('^data:video/(mp4|webm|ogg|quicktime|x-m4v)(; ?[a-zA-Z0-9._-]+=[a-zA-Z0-9.,_\\-]+){0,4};base64,[A-Za-z0-9+/=]+$')
+          || val.matches('^data:application/pdf;base64,[A-Za-z0-9+/=]+$')
+          || val.matches('^data:application/msword;base64,[A-Za-z0-9+/=]+$')
+          || val.matches('^data:application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document;base64,[A-Za-z0-9+/=]+$')
+        )
+      );
+    }
+
+    // ---------- Validation Helpers ----------
+
+    function isValidCredential(data) {
+      return data.keys().hasAll(['id', 'identifiant', 'role', 'password_salt', 'password_hash', 'updated_at'])
+        && data.keys().hasOnly(['id', 'identifiant', 'role', 'password_salt', 'password_hash', 'updated_at', 'display_password'])
+        && isValidId(data.id)
+        && data.identifiant is string && data.identifiant.size() >= 2 && data.identifiant.size() <= 64
+        && data.role in ['admin', 'teacher', 'student']
+        && data.password_salt is string && data.password_salt.size() >= 16 && data.password_salt.size() <= 128
+        && data.password_hash is string && data.password_hash.size() >= 32 && data.password_hash.size() <= 128
+        && (!('display_password' in data) || data.display_password == null || (data.display_password is string && data.display_password.size() >= 4 && data.display_password.size() <= 128))
+        && data.updated_at is timestamp;
+    }
+
+    function isSlicedCatalogAvatarForRole(val, role) {
+      return (role == 'admin' && val is string && val.matches('^catalog:admin:(0[1-9]|1[0-6])$'))
+        || (role == 'teacher' && val is string && val.matches('^catalog:teacher:(0[1-9]|1[0-6])$'))
+        || (role == 'student' && val is string && val.matches('^catalog:student:(0[1-9]|1[0-6])$'));
+    }
+
+    function isValidAvatarForRole(val, role) {
+      return val == null
+        || (val is string && val.size() <= 24000 && val.matches('^data:image/webp;base64,[A-Za-z0-9+/=]+$'))
+        || isSlicedCatalogAvatarForRole(val, role);
+    }
+
+    function isValidProfile(data) {
+      return data.keys().hasAll(['id', 'full_name', 'email', 'role', 'created_at'])
+        && data.keys().hasOnly([
+          'id', 'full_name', 'email', 'identifiant', 'role',
+          'class_id', 'track', 'can_add_reinforcement', 'avatar', 'subject', 'created_at', 'updated_at'
+        ])
+        && isValidId(data.id)
+        && data.full_name is string && data.full_name.size() >= 1 && data.full_name.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && (!('identifiant' in data) || isOptionalString(data.identifiant, 64))
+        && data.role in ['admin', 'teacher', 'student']
+        && (!('class_id' in data) || isOptionalString(data.class_id, 128))
+        && (!('track' in data) || data.track == null || data.track in ['ecole', 'renforcement'])
+        && (!('can_add_reinforcement' in data) || data.can_add_reinforcement is bool)
+        && (!('avatar' in data) || isValidAvatarForRole(data.avatar, data.role))
+        && (!('subject' in data) || isOptionalString(data.subject, 80))
+        && data.created_at is timestamp
+        && (!('updated_at' in data) || data.updated_at is timestamp);
+    }
+
+    function isValidSubject(data) {
+      return data.keys().hasAll(['name', 'created_at'])
+        && data.keys().hasOnly(['name', 'created_at'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.created_at is timestamp;
+    }
+
+    function isValidClass(data) {
+      return data.keys().hasAll(['name', 'level'])
+        && data.keys().hasOnly(['name', 'level', 'created_at'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.level is number && data.level >= 0
+        && (!('created_at' in data) || data.created_at is timestamp);
+    }
+
+    function isValidAssignment(data) {
+      return data.keys().hasAll(['teacher_id', 'class_id', 'created_at'])
+        && data.keys().hasOnly(['teacher_id', 'class_id', 'created_at'])
+        && isValidId(data.teacher_id)
+        && isValidId(data.class_id)
+        && data.created_at is timestamp;
+    }
+
+    function isValidExercise(data) {
+      return data.keys().hasAll(['class_id', 'teacher_id', 'title', 'instruction', 'due_at', 'created_at'])
+        && data.keys().hasOnly(['class_id', 'teacher_id', 'title', 'instruction', 'due_at', 'attachment_url', 'created_at'])
+        && isValidId(data.class_id)
+        && isValidId(data.teacher_id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.instruction is string && data.instruction.size() >= 1 && data.instruction.size() <= 5000
+        && data.due_at is string && data.due_at.size() >= 1 && data.due_at.size() <= 64
+        && (!('attachment_url' in data) || isSafeAttachmentRef(data.attachment_url, 2000))
+        && data.created_at is timestamp;
+    }
+
+    function isValidOpenResource(data) {
+      return data.keys().hasAll(['class_id', 'teacher_id', 'title', 'created_at'])
+        && data.keys().hasOnly([
+          'class_id', 'teacher_id', 'subject', 'title', 'description',
+          'attachment_url', 'attachment_name', 'created_at'
+        ])
+        && isValidId(data.class_id)
+        && isValidId(data.teacher_id)
+        && (!('subject' in data) || isOptionalString(data.subject, 80))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('description' in data) || isOptionalString(data.description, 5000))
+        && (!('attachment_url' in data) || isSafeAttachmentRef(data.attachment_url, 2000))
+        && (!('attachment_name' in data) || isOptionalString(data.attachment_name, 255))
+        && data.created_at is timestamp;
+    }
+
+    function isValidEvaluation(data) {
+      return data.keys().hasAll(['class_id', 'teacher_id', 'eval_type', 'title', 'created_at'])
+        && data.keys().hasOnly([
+          'class_id', 'teacher_id', 'subject', 'eval_type', 'title', 'description',
+          'planned_at', 'attachment_url', 'attachment_name', 'created_at'
+        ])
+        && isValidId(data.class_id)
+        && isValidId(data.teacher_id)
+        && (!('subject' in data) || isOptionalString(data.subject, 80))
+        && data.eval_type in ['devoir', 'controle', 'composition', 'examen']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('description' in data) || isOptionalString(data.description, 5000))
+        && (!('planned_at' in data) || isOptionalString(data.planned_at, 64))
+        && (!('attachment_url' in data) || isSafeAttachmentRef(data.attachment_url, 2000))
+        && (!('attachment_name' in data) || isOptionalString(data.attachment_name, 255))
+        && data.created_at is timestamp;
+    }
+
+    function isValidSubmission(data) {
+      return data.keys().hasAll(['exercise_id', 'student_id', 'status', 'created_at'])
+        && data.keys().hasOnly([
+          'exercise_id', 'student_id', 'note', 'attachment_url',
+          'status', 'grade', 'feedback', 'created_at', 'updated_at'
+        ])
+        && isValidId(data.exercise_id)
+        && isValidId(data.student_id)
+        && (!('note' in data) || isOptionalString(data.note, 5000))
+        && (!('attachment_url' in data) || isSafeAttachmentRef(data.attachment_url, 2000))
+        && data.status in ['submitted', 'graded']
+        && (!('grade' in data) || data.grade == null || (data.status == 'graded' && data.grade is number && data.grade >= 0 && data.grade <= 20))
+        && (!('feedback' in data) || isOptionalString(data.feedback, 3000))
+        && data.created_at is timestamp
+        && (!('updated_at' in data) || data.updated_at is timestamp);
+    }
+
+    function isValidVideo(data) {
+      return data.keys().hasAll(['teacher_id', 'title', 'url', 'created_at'])
+        && data.keys().hasOnly(['teacher_id', 'class_id', 'title', 'description', 'url', 'created_at'])
+        && isValidId(data.teacher_id)
+        && (!('class_id' in data) || isOptionalString(data.class_id, 128))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('description' in data) || isOptionalString(data.description, 2000))
+        && isSafeAttachmentRef(data.url, 2000) && data.url != null
+        && data.created_at is timestamp;
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll(['author_id', 'title', 'body', 'created_at'])
+        && data.keys().hasOnly(['author_id', 'title', 'body', 'created_at'])
+        && isValidId(data.author_id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 10000
+        && data.created_at is timestamp;
+    }
+
+    function isValidStudentRequest(data) {
+      return data.keys().hasAll(['proposed_by', 'full_name', 'class_id', 'track', 'status', 'created_at'])
+        && data.keys().hasOnly(['proposed_by', 'full_name', 'email', 'class_id', 'track', 'status', 'created_at'])
+        && isValidId(data.proposed_by)
+        && data.full_name is string && data.full_name.size() >= 2 && data.full_name.size() <= 120
+        && (!('email' in data) || isOptionalString(data.email, 200))
+        && isValidId(data.class_id)
+        && data.track in ['ecole', 'renforcement']
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.created_at is timestamp;
+    }
+
+    function isValidUserSettings(data) {
+      return data.keys().hasAll(['user_id', 'theme', 'accent', 'font_scale'])
+        && data.keys().hasOnly([
+          'user_id', 'theme', 'accent', 'font_scale',
+          'email_announcements', 'email_grades', 'signature',
+          'announcement_limit', 'updated_at'
+        ])
+        && isValidId(data.user_id)
+        && data.theme in ['light', 'dark']
+        && data.accent in ['green', 'blue', 'slate']
+        && data.font_scale is number && data.font_scale >= 80 && data.font_scale <= 130
+        && (!('email_announcements' in data) || data.email_announcements is bool)
+        && (!('email_grades' in data) || data.email_grades is bool)
+        && (!('signature' in data) || isOptionalString(data.signature, 500))
+        && (!('announcement_limit' in data) || data.announcement_limit == null || data.announcement_limit is number)
+        && (!('updated_at' in data) || data.updated_at is timestamp);
+    }
+
+    function isValidAppSettings(data) {
+      return data.keys().hasAll(['max_note_length', 'max_announcement_length'])
+        && data.keys().hasOnly(['max_note_length', 'max_announcement_length', 'contact_email', 'updated_at'])
+        && data.max_note_length is number && data.max_note_length >= 100 && data.max_note_length <= 5000
+        && data.max_announcement_length is number && data.max_announcement_length >= 200 && data.max_announcement_length <= 10000
+        && (!('contact_email' in data) || isOptionalString(data.contact_email, 200))
+        && (!('updated_at' in data) || data.updated_at is timestamp);
+    }
+
+    function isValidGalleryItem(data) {
+      return data.keys().hasAll(['title', 'image_url', 'position', 'active'])
+        && data.keys().hasOnly(['title', 'image_url', 'position', 'active', 'created_at'])
+        && data.title is string && data.title.size() <= 200
+        && isSafeHttpUrl(data.image_url, 2000)
+        && data.position is number && data.position >= 0
+        && data.active is bool
+        && (!('created_at' in data) || data.created_at is timestamp);
+    }
+
+    function isValidContactChannel(data) {
+      return data.keys().hasAll(['kind', 'label', 'value', 'position'])
+        && data.keys().hasOnly(['kind', 'label', 'value', 'position', 'created_at'])
+        && data.kind is string && data.kind.size() >= 1 && data.kind.size() <= 40
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 120
+        && data.value is string && data.value.size() >= 1 && data.value.size() <= 500
+        && data.position is number && data.position >= 0
+        && (!('created_at' in data) || data.created_at is timestamp);
+    }
+
+    function isValidContactRequest(data) {
+      return data.keys().hasAll(['name', 'email', 'message', 'created_at'])
+        && data.keys().hasOnly(['name', 'email', 'phone', 'message', 'created_at'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && (!('phone' in data) || isOptionalString(data.phone, 60))
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 2000
+        && data.created_at is timestamp;
+    }
+
+    function isValidTrashEntry(data) {
+      return data.keys().hasAll(['table_name', 'row_id', 'payload', 'deleted_at'])
+        && data.keys().hasOnly(['table_name', 'row_id', 'payload', 'deleted_by', 'deleted_at'])
+        && data.table_name is string && data.table_name.size() >= 1 && data.table_name.size() <= 80
+        && data.row_id is string && data.row_id.size() >= 1 && data.row_id.size() <= 128
+        && data.payload is map
+        && (!('deleted_by' in data) || isOptionalString(data.deleted_by, 128))
+        && data.deleted_at is timestamp;
+    }
+
+    function isValidStaffMessage(data) {
+      return data.keys().hasAll(['from', 'name', 'to', 'kind', 'at'])
+        && data.keys().hasOnly(['from', 'name', 'to', 'kind', 'text', 'path', 'mimeType', 'fileName', 'duration', 'at'])
+        && isValidId(data.from)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.to is string && data.to.size() >= 1 && data.to.size() <= 128
+        && data.kind in ['text', 'file', 'voice']
+        && (!('text' in data) || isOptionalString(data.text, 4000))
+        && (!('path' in data) || isSafeStaffMessagePath(data.path))
+        && (!('mimeType' in data) || isOptionalString(data.mimeType, 100))
+        && (!('fileName' in data) || isOptionalString(data.fileName, 255))
+        && (!('duration' in data) || data.duration == null || data.duration is number)
+        && data.at is number;
+    }
+
+    function isValidMailMessage(data) {
+      return data.keys().hasAll([
+          'thread_id', 'from_id', 'from_name', 'from_role',
+          'to_id', 'to_name', 'to_role', 'subject', 'body',
+          'read_by_recipient', 'deleted_by_sender', 'deleted_by_recipient', 'created_at'
+        ])
+        && data.keys().hasOnly([
+          'thread_id', 'from_id', 'from_name', 'from_role',
+          'to_id', 'to_name', 'to_role', 'subject', 'body', 'priority',
+          'read_by_recipient', 'deleted_by_sender', 'deleted_by_recipient', 'created_at'
+        ])
+        && isValidId(data.thread_id)
+        && isValidId(data.from_id)
+        && data.from_name is string && data.from_name.size() >= 1 && data.from_name.size() <= 120
+        && data.from_role in ['admin', 'teacher', 'student']
+        && isValidId(data.to_id)
+        && data.to_name is string && data.to_name.size() >= 1 && data.to_name.size() <= 120
+        && data.to_role in ['admin', 'teacher', 'student']
+        && (
+          (data.from_role == 'student' && data.to_role in ['teacher', 'admin'])
+          || (data.to_role == 'student' && data.from_role in ['teacher', 'admin'])
+        )
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 160
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 4000
+        && (!('priority' in data) || data.priority in ['normal', 'important', 'urgent', 'info', 'rappel'])
+        && data.read_by_recipient is bool
+        && data.deleted_by_sender is bool
+        && data.deleted_by_recipient is bool
+        && data.created_at is timestamp;
+    }
+
+    function isValidSchoolMedia(data) {
+      return data.keys().hasAll(['data_url', 'mime_type', 'file_name', 'category', 'owner_id', 'created_at'])
+        && data.keys().hasOnly(['data_url', 'mime_type', 'file_name', 'category', 'owner_id', 'created_at'])
+        && data.data_url is string && data.data_url.size() >= 10 && data.data_url.size() <= 800000
+        && (
+          data.data_url.matches('^data:image/(webp|jpeg|png);base64,.*')
+          || data.data_url.matches('^data:application/pdf;base64,.*')
+          || data.data_url.matches('^data:application/msword;base64,.*')
+          || data.data_url.matches('^data:application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document;base64,.*')
+        )
+        && data.mime_type is string && data.mime_type.size() >= 5 && data.mime_type.size() <= 100
+        && data.file_name is string && data.file_name.size() >= 1 && data.file_name.size() <= 160
+        && data.category in ['exercises', 'submissions', 'videos', 'courses', 'practice_exercises', 'evaluations']
+        && isValidId(data.owner_id)
+        && data.created_at is timestamp;
+    }
+
+    // ---------- Collection Rules ----------
+
+    match /test/connection {
+      allow get: if resource == null || resource.id == 'connection';
+    }
+
+    match /school_meta/{docId} {
+      allow get: if isValidId(docId);
+      allow create: if isValidId(docId)
+        && docId == 'bootstrapped'
+        && incoming().keys().hasAll(['admin_uid', 'created_at'])
+        && incoming().keys().hasOnly(['admin_uid', 'created_at'])
+        && incoming().admin_uid == 'admin'
+        && incoming().created_at == request.time
+        && !exists(/databases/$(database)/documents/school_meta/bootstrapped);
+    }
+
+    match /auth_credentials/{userId} {
+      allow get: if isValidId(userId);
+      allow create: if isValidId(userId)
+        && isValidCredential(incoming())
+        && incoming().id == userId
+        && incoming().updated_at == request.time
+        && (
+          userId != 'admin'
+          || !exists(/databases/$(database)/documents/auth_credentials/admin)
+        );
+      allow update: if isValidId(userId)
+        && isValidCredential(incoming())
+        && incoming().id == existing().id
+        && (incoming().identifiant == existing().identifiant || (userId == 'admin' && incoming().identifiant == 'admin'))
+        && incoming().role == existing().role
+        && incoming().updated_at == request.time;
+      allow delete: if isValidId(userId) && userId != 'admin';
+    }
+
+    match /profiles/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if resource.data.role is string;
+      allow create: if isValidId(userId)
+        && isValidProfile(incoming())
+        && incoming().id == userId
+        && incoming().created_at == request.time
+        && (
+          userId != 'admin'
+          || !exists(/databases/$(database)/documents/profiles/admin)
+        );
+      allow update: if isValidId(userId)
+        && isValidProfile(incoming())
+        && incoming().id == existing().id
+        && incoming().role == existing().role
+        && incoming().created_at == existing().created_at
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'full_name', 'identifiant', 'can_add_reinforcement', 'class_id', 'track', 'avatar', 'subject', 'updated_at'
+        ])
+        && (!('updated_at' in incoming().diff(existing()).affectedKeys()) || incoming().updated_at == request.time)
+        && (
+          !('identifiant' in incoming().diff(existing()).affectedKeys())
+          || (userId == 'admin' && incoming().identifiant == 'admin')
+        )
+        && (
+          !('avatar' in incoming().diff(existing()).affectedKeys())
+          || !('avatar' in existing())
+          || existing().avatar == null
+          || (
+            !isSlicedCatalogAvatarForRole(existing().avatar, existing().role)
+            && !(existing().avatar is string && existing().avatar.matches('^data:image/webp;base64,[A-Za-z0-9+/=]+$'))
+          )
+          || (incoming().avatar is string && incoming().avatar.matches('^data:image/webp;base64,[A-Za-z0-9+/=]+$'))
+        );
+      allow delete: if isValidId(userId) && userId != 'admin';
+    }
+
+    match /subjects/{subjectId} {
+      allow get: if isValidId(subjectId);
+      allow list: if resource.data.name is string || resource.data.created_at >= timestamp.date(1970, 1, 1);
+      allow create: if isValidId(subjectId)
+        && isValidSubject(incoming())
+        && incoming().created_at == request.time;
+      allow update: if isValidId(subjectId)
+        && isValidSubject(incoming())
+        && incoming().created_at == existing().created_at;
+      allow delete: if isValidId(subjectId);
+    }
+
+    match /classes/{classId} {
+      allow get: if isValidId(classId);
+      allow list: if resource.data.level >= 0;
+      allow create: if isValidId(classId) && isValidClass(incoming());
+      allow update: if isValidId(classId) && isValidClass(incoming());
+      allow delete: if isValidId(classId);
+    }
+
+    match /teacher_class_assignments/{assignmentId} {
+      allow get: if isValidId(assignmentId);
+      allow list: if resource.data.teacher_id is string;
+      allow create: if isValidId(assignmentId)
+        && isValidAssignment(incoming())
+        && incoming().created_at == request.time;
+      allow update: if isValidId(assignmentId) && isValidAssignment(incoming());
+      allow delete: if isValidId(assignmentId);
+    }
+
+    match /exercises/{exerciseId} {
+      allow get: if isValidId(exerciseId);
+      allow list: if resource.data.class_id is string || resource.data.created_at >= timestamp.date(1970, 1, 1);
+      allow create: if isValidId(exerciseId)
+        && isValidExercise(incoming())
+        && incoming().created_at == request.time
+        && exists(/databases/$(database)/documents/classes/$(incoming().class_id));
+      allow update: if isValidId(exerciseId)
+        && isValidExercise(incoming())
+        && incoming().teacher_id == existing().teacher_id
+        && incoming().created_at == existing().created_at;
+      allow delete: if isValidId(exerciseId);
+    }
+
+    match /courses/{courseId} {
+      allow get: if isValidId(courseId);
+      allow list: if resource.data.class_id is string || resource.data.created_at >= timestamp.date(1970, 1, 1);
+      allow create: if isValidId(courseId)
+        && isValidOpenResource(incoming())
+        && incoming().created_at == request.time
+        && exists(/databases/$(database)/documents/classes/$(incoming().class_id));
+      allow update: if isValidId(courseId)
+        && isValidOpenResource(incoming())
+        && incoming().teacher_id == existing().teacher_id
+        && incoming().created_at == existing().created_at;
+      allow delete: if isValidId(courseId);
+    }
+
+    match /practice_exercises/{exerciseId} {
+      allow get: if isValidId(exerciseId);
+      allow list: if resource.data.class_id is string || resource.data.created_at >= timestamp.date(1970, 1, 1);
+      allow create: if isValidId(exerciseId)
+        && isValidOpenResource(incoming())
+        && incoming().created_at == request.time
+        && exists(/databases/$(database)/documents/classes/$(incoming().class_id));
+      allow update: if isValidId(exerciseId)
+        && isValidOpenResource(incoming())
+        && incoming().teacher_id == existing().teacher_id
+        && incoming().created_at == existing().created_at;
+      allow delete: if isValidId(exerciseId);
+    }
+
+    match /evaluations/{evaluationId} {
+      allow get: if isValidId(evaluationId);
+      allow list: if resource.data.class_id is string || resource.data.created_at >= timestamp.date(1970, 1, 1);
+      allow create: if isValidId(evaluationId)
+        && isValidEvaluation(incoming())
+        && incoming().created_at == request.time
+        && exists(/databases/$(database)/documents/classes/$(incoming().class_id));
+      allow update: if isValidId(evaluationId)
+        && isValidEvaluation(incoming())
+        && incoming().teacher_id == existing().teacher_id
+        && incoming().created_at == existing().created_at;
+      allow delete: if isValidId(evaluationId);
+    }
+
+    match /submissions/{submissionId} {
+      allow get: if isValidId(submissionId);
+      allow list: if resource.data.student_id is string || resource.data.created_at >= timestamp.date(1970, 1, 1);
+      allow create: if isValidId(submissionId)
+        && isValidSubmission(incoming())
+        && incoming().status == 'submitted'
+        && incoming().created_at == request.time
+        && exists(/databases/$(database)/documents/exercises/$(incoming().exercise_id));
+      allow update: if isValidId(submissionId)
+        && isValidSubmission(incoming())
+        && incoming().student_id == existing().student_id
+        && incoming().exercise_id == existing().exercise_id
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'note', 'attachment_url', 'status', 'feedback', 'grade', 'updated_at'
+        ]);
+      allow delete: if isValidId(submissionId);
+    }
+
+    match /videos/{videoId} {
+      allow get: if isValidId(videoId);
+      allow list: if resource.data.class_id == null || resource.data.class_id is string || resource.data.created_at >= timestamp.date(1970, 1, 1);
+      allow create: if isValidId(videoId)
+        && isValidVideo(incoming())
+        && incoming().created_at == request.time;
+      allow update: if isValidId(videoId)
+        && isValidVideo(incoming())
+        && incoming().teacher_id == existing().teacher_id
+        && incoming().created_at == existing().created_at;
+      allow delete: if isValidId(videoId);
+    }
+
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId);
+      allow list: if resource.data.created_at >= timestamp.date(1970, 1, 1);
+      allow create: if isValidId(announcementId)
+        && isValidAnnouncement(incoming())
+        && incoming().created_at == request.time;
+      allow update: if isValidId(announcementId)
+        && isValidAnnouncement(incoming())
+        && incoming().author_id == existing().author_id
+        && incoming().created_at == existing().created_at;
+      allow delete: if isValidId(announcementId);
+    }
+
+    match /student_requests/{requestId} {
+      allow get: if isValidId(requestId);
+      allow list: if resource.data.status in ['pending', 'approved', 'rejected'];
+      allow create: if isValidId(requestId)
+        && isValidStudentRequest(incoming())
+        && incoming().created_at == request.time;
+      allow update: if isValidId(requestId) && isValidStudentRequest(incoming());
+      allow delete: if isValidId(requestId);
+    }
+
+    match /user_settings/{userId} {
+      allow get: if isValidId(userId);
+      allow create: if isValidId(userId)
+        && isValidUserSettings(incoming())
+        && incoming().user_id == userId;
+      allow update: if isValidId(userId)
+        && isValidUserSettings(incoming())
+        && incoming().user_id == existing().user_id
+        && (!('updated_at' in incoming()) || incoming().updated_at == request.time);
+    }
+
+    match /app_settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow create: if isValidId(settingId) && isValidAppSettings(incoming());
+      allow update: if isValidId(settingId) && isValidAppSettings(incoming());
+    }
+
+    match /gallery_items/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if resource.data.active == true || resource.data.position >= 0;
+      allow create: if isValidId(itemId) && isValidGalleryItem(incoming());
+      allow update: if isValidId(itemId) && isValidGalleryItem(incoming());
+      allow delete: if isValidId(itemId);
+    }
+
+    match /contact_channels/{channelId} {
+      allow get: if isValidId(channelId);
+      allow list: if resource.data.position >= 0;
+      allow create: if isValidId(channelId) && isValidContactChannel(incoming());
+      allow update: if isValidId(channelId) && isValidContactChannel(incoming());
+      allow delete: if isValidId(channelId);
+    }
+
+    match /contact_requests/{requestId} {
+      allow get: if isValidId(requestId);
+      allow list: if resource.data.created_at >= timestamp.date(1970, 1, 1);
+      allow create: if isValidId(requestId)
+        && isValidContactRequest(incoming())
+        && incoming().created_at == request.time;
+      allow delete: if isValidId(requestId);
+    }
+
+    match /trash/{trashId} {
+      allow get: if isValidId(trashId);
+      allow list: if resource.data.deleted_at >= timestamp.date(1970, 1, 1);
+      allow create: if isValidId(trashId)
+        && isValidTrashEntry(incoming())
+        && incoming().deleted_at == request.time;
+      allow delete: if isValidId(trashId);
+    }
+
+    match /staff_messages/{messageId} {
+      allow get: if isValidId(messageId);
+      allow list: if resource.data.at >= 0;
+      allow create: if isValidId(messageId) && isValidStaffMessage(incoming());
+      allow delete: if isValidId(messageId);
+    }
+
+    match /mail_messages/{mailId} {
+      allow get: if isValidId(mailId);
+      allow list: if resource.data.from_id is string || resource.data.to_id is string;
+      allow create: if isValidId(mailId)
+        && isValidMailMessage(incoming())
+        && incoming().read_by_recipient == false
+        && incoming().deleted_by_sender == false
+        && incoming().deleted_by_recipient == false
+        && incoming().created_at == request.time;
+      allow update: if isValidId(mailId)
+        && isValidMailMessage(incoming())
+        && incoming().thread_id == existing().thread_id
+        && incoming().from_id == existing().from_id
+        && incoming().from_role == existing().from_role
+        && incoming().to_id == existing().to_id
+        && incoming().to_role == existing().to_role
+        && incoming().subject == existing().subject
+        && incoming().body == existing().body
+        && (!('priority' in existing()) || incoming().priority == existing().priority)
+        && incoming().created_at == existing().created_at
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'read_by_recipient', 'deleted_by_sender', 'deleted_by_recipient'
+        ]);
+      allow delete: if isValidId(mailId);
+    }
+
+    match /school_media/{mediaId} {
+      allow get: if isValidId(mediaId);
+      allow list: if false;
+      allow create: if isValidId(mediaId)
+        && isValidSchoolMedia(incoming())
+        && incoming().created_at == request.time;
+      allow delete: if isValidId(mediaId);
+    }
+  }
+}
