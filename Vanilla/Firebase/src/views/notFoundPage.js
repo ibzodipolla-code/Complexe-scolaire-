@@ -1,22 +1,31 @@
-/**
- * Page 404 introuvable
- */
 import { h } from '../core/dom.js';
-import { navigateTo } from '../core/router.js';
-import { renderPublicLayout } from './publicLayout.js';
+import { navigateTo, routeHref } from '../core/router.js';
+import { PublicLayout } from './publicLayout.js';
 
-export function renderNotFoundPage() {
-  const content = h('main', { className: 'pv-main' },
-    h('div', { className: 'pv-container pv-section' },
-      h('div', { className: 'pv-notfound' },
+export function renderNotFoundPage({ onSignIn }) {
+  return PublicLayout({
+    onSignIn,
+    children: h(
+      'main',
+      { className: 'pv-main', id: 'contenu' },
+      h(
+        'div',
+        { className: 'pv-container pv-notfound' },
         h('h1', { className: 'pv-h1' }, 'Page introuvable'),
-        h('p', { className: 'pv-muted' }, 'La page que vous recherchez n’existe pas ou a été déplacée.'),
-        h('button', {
-          className: 'pv-btn pv-btn--navy',
-          onclick: () => navigateTo('/')
-        }, 'Retour à l’accueil')
-      )
-    )
-  );
-  return renderPublicLayout({ children: content });
+        h('p', { className: 'pv-muted' }, 'Cette page n’existe pas. Retournez à l’accueil pour poursuivre votre visite.'),
+        h(
+          'a',
+          {
+            className: 'pv-btn pv-btn--navy',
+            href: routeHref('/'),
+            onClick: (e) => {
+              e.preventDefault();
+              navigateTo('/');
+            },
+          },
+          'Retour à l’accueil',
+        ),
+      ),
+    ),
+  });
 }

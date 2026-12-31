@@ -1,235 +1,100 @@
 import { h, replaceContent } from '../core/dom.js';
-import { ChevronDown, CopyCheck, Loader2, ScanSearch, ShieldAlert, ShieldCheck, Sparkles } from '../core/icons.js';
+import { FileSearch, ShieldAlert, Upload } from '../core/icons.js';
 import { analyzeSubmissionText, verdictTone } from '../lib/aiDetector.js';
-import { extractTextFromFile, extractTextFromStoredAttachment } from '../lib/submissionText.js';
+import { extractTextFromFile } from '../lib/submissionText.js';
+import { Badge, openModal } from './ui.js';
+
+export function AiVerdictBadge({ report, cohortCount = 0 }) {
+  if (!report || report.verdict === 'insufficient') {
+    return cohortCount > 0 ? Badge({ tone: 'red', children: 'Similitude' }) : Badge({ tone: 'gray', children: '—' });
+  }
+  const tone = verdictTone(report.verdict);
+  return h(
+    'span',
+    { className: 'ai-badge-group' },
+    Badge({ tone, children: `${report.score}% · ${report.verdictLabel}` }),
+    cohortCount > 0 ? Badge({ tone: 'red', children: 'Copié' }) : null,
+  );
+}
 
 export function AiDetectionPanel({
-  note = null,
-  attachmentUrl = null,
+  report,
   cohortMatches = [],
-  studentNameById = () => '',
-  initialExpanded = false,
+  studentNameOf = () => 'Autre élève',
 }) {
-  let manualText = '';
-  let extractedText = null;
-  let extractNote = null;
-  let extractBusy = false;
-  let autoAttempted = false;
-  let expanded = initialExpanded;
+  const tone = verdictTone(report.verdict);
 
-  const trimmedNote = note?.trim() ?? '';
-  const hasStoredFile = Boolean(attachmentUrl && attachmentUrl.trim().length > 0);
-  const initialWordCount = trimmedNote ? trimmedNote.split(/\s+/).filter(Boolean).length : 0;
-
-  const root = h('div', { className: 'ai-panel' });
-
-  const renderPanel = () => {
-    const analyzedText = [trimmedNote, extractedText?.trim(), manualText.trim()].filter(Boolean).join('\n\n');
-    const report = analyzedText.length > 0 ? analyzeSubmissionText(analyzedText) : null;
-    const tone = report ? verdictTone(report.verdict) : 'gray';
-
-    const statusBadge = () => {
-      if (extractBusy) {
-        return h('span', { className: 'badge badge-gray' }, Loader2({ size: 12, className: 'spin' }), ' Analyse du fichier…');
-      }
-      if (report && report.verdict !== 'insufficient') {
-        const ic = report.verdict === 'ai' ? ShieldAlert({ size: 12 }) : report.verdict === 'suspect' ? Sparkles({ size: 12 }) : ShieldCheck({ size: 12 });
-        return h('span', { className: `badge badge-${tone}` }, ic, ` ${report.verdictLabel} (${report.score}%)`);
-      }
-      if (report?.verdict === 'insufficient') {
-        return h('span', { className: 'badge badge-gray' }, 'Texte trop court');
-      }
-      return h('span', { className: 'badge badge-gray' }, hasStoredFile ? 'Fichier à analyser' : 'Aucun texte');
-    };
-
-    const head = h(
+  return h(
+    'div',
+    { className: 'ai-panel', dataset: { testid: 'ai-detection-panel' } },
+    h(
       'div',
       { className: 'ai-panel-head' },
       h(
-        'button',
-        {
-          type: 'button',
-          className: 'ai-panel-toggle',
-          'aria-expanded': expanded ? 'true' : 'false',
-          onClick: () => {
-            expanded = !expanded;
-            renderPanel();
-          },
-        },
-        ScanSearch({ size: 15 }),
-        h('span', null, 'Vérification stylométrique'),
-        statusBadge(),
-        cohortMatches.length > 0
-          ? h('span', { className: 'badge badge-amber' }, CopyCheck({ size: 12 }), ` Similitude ${cohortMatches[0].similarity}%`)
-          : null,
-        ChevronDown({ size: 15, className: expanded ? 'chev open' : 'chev' }),
-      ),
-    );
-
-    if (!expanded) {
-      replaceContent(root, head);
-      return;
-    }
-
-    const extractButton = hasStoredFile && !extractedText
-      ? h(
-          'button',
-          {
-            type: 'button',
-            className: 'btn btn-small',
-            disabled: extractBusy,
-            onClick: async () => {
-              if (!attachmentUrl) return;
-              extractBusy = true;
-              extractNote = null;
-              renderPanel();
-              const res = await extractTextFromStoredAttachment(attachmentUrl);
-              extractedText = res.text;
-              extractNote = res.reason ?? null;
-              extractBusy = false;
-              renderPanel();
-            },
-          },
-          extractBusy ? Loader2({ size: 13, className: 'spin' }) : null,
-          extractBusy ? ' Extraction…' : 'Extraire le texte du document',
-        )
-      : null;
-
-    const fileInput = h('input', {
-      type: 'file',
-      accept: '.txt,.md,.csv,.tex,.py,.docx,.pdf,text/plain',
-      hidden: true,
-      onChange: async (e) => {
-        const file = e.currentTarget.files?.[0];
-        if (!file) return;
-        extractBusy = true;
-        extractNote = null;
-        renderPanel();
-        const res = await extractTextFromFile(file);
-        if (res.text) extractedText = res.text;
-        extractNote = res.reason ?? null;
-        extractBusy = false;
-        e.currentTarget.value = '';
-        renderPanel();
-      },
-    });
-
-    const bodyNodes = [
-      h(
         'div',
-        { className: 'ai-panel-actions' },
-        extractButton,
-        h('label', { className: 'btn btn-small file-pick' }, fileInput, 'Analyser un fichier local (DOCX, TXT, PDF)'),
-      ),
-    ];
-
-    if (extractNote) bodyNodes.push(h('p', { className: 'ai-note-hint' }, extractNote));
-    if (extractedText) {
-      bodyNodes.push(h('p', { className: 'ai-note-ok' }, `Texte extrait automatiquement (${extractedText.split(/\s+/).length} mots).`));
-    }
-
-    bodyNodes.push(
-      h(
-        'div',
-        { className: 'ai-manual-box' },
-        h('label', null, 'Texte du devoir à analyser (coller ou compléter si PDF scanné / photo) :'),
-        h('textarea', {
-          rows: 3,
-          value: manualText,
-          placeholder: 'Collez ici le contenu du rendu pour lancer la détection stylométrique…',
-          onInput: (e) => {
-            manualText = e.currentTarget.value;
-            // Recompute report node only below textarea to keep focus inside textarea!
-            const reportSlot = root.querySelector('.ai-report-slot');
-            if (reportSlot) renderReportSlot(reportSlot);
-          },
-        }),
-      ),
-    );
-
-    const reportSlot = h('div', { className: 'ai-report-slot' });
-    renderReportSlot(reportSlot);
-    bodyNodes.push(reportSlot);
-
-    if (cohortMatches.length > 0) {
-      bodyNodes.push(
+        { className: 'ai-score-block' },
+        h(
+          'span',
+          { className: `ai-score-value tone-${tone}` },
+          report.verdict === 'insufficient' ? '—' : `${report.score}%`,
+        ),
         h(
           'div',
-          { className: 'ai-cohort-box' },
-          h('strong', null, 'Similitudes détectées avec d’autres rendus de la classe :'),
-          ...cohortMatches.slice(0, 3).map((m) =>
+          null,
+          h('strong', null, report.verdictLabel),
+          h('small', null, `Fiabilité : ${report.confidenceLabel} · ${report.stats.words} mot(s)`),
+        ),
+      ),
+      Badge({
+        tone,
+        children:
+          report.verdict === 'ai'
+            ? 'Risque élevé'
+            : report.verdict === 'suspect'
+              ? 'Vérification'
+              : report.verdict === 'human'
+                ? 'Naturel'
+                : 'Court',
+      }),
+    ),
+    report.verdict !== 'insufficient'
+      ? h(
+          'div',
+          { className: 'ai-meter', 'aria-hidden': 'true' },
+          h('span', { className: `ai-meter-fill tone-${tone}`, style: { width: `${report.score}%` } }),
+        )
+      : null,
+    report.reasons.length > 0
+      ? h('ul', { className: 'ai-reasons' }, ...report.reasons.map((reason) => h('li', null, reason)))
+      : null,
+    cohortMatches.length > 0
+      ? h(
+          'div',
+          { className: 'ai-cohort-alert', role: 'alert' },
+          h('div', { className: 'ai-cohort-head' }, ShieldAlert({ size: 14 }), h('strong', null, 'Similitude détectée')),
+          ...cohortMatches.map((match) =>
             h(
               'div',
               { className: 'ai-cohort-row' },
-              h(
-                'span',
-                null,
-                studentNameById(m.studentId) || 'Autre élève',
-                m.sharedPhrases.length > 0 ? ` — « ${m.sharedPhrases[0]} »` : '',
-              ),
-              h('span', { className: `badge badge-${m.similarity >= 65 ? 'red' : 'amber'}` }, `${m.similarity}%`),
+              h('span', null, studentNameOf(match.studentId) || 'Autre élève'),
+              h('strong', null, `${match.similarity}%`),
             ),
           ),
-        ),
-      );
-    }
-
-    bodyNodes.push(
-      h(
-        'p',
-        { className: 'ai-disclaimer' },
-        'Indice statistique d’aide à l’évaluation (8 signaux : marqueurs discursifs, Markdown/LaTeX, burstiness, entropie, symétrie, Unicode, N-grammes, mots-outils) : ne constitue pas une preuve disciplinaire absolue.',
-      ),
-    );
-
-    replaceContent(root, head, h('div', { className: 'ai-panel-body' }, ...bodyNodes));
-  };
-
-  function renderReportSlot(slot) {
-    const analyzedText = [trimmedNote, extractedText?.trim(), manualText.trim()].filter(Boolean).join('\n\n');
-    const report = analyzedText.length > 0 ? analyzeSubmissionText(analyzedText) : null;
-    if (!report) {
-      replaceContent(slot);
-      return;
-    }
-    const tone = verdictTone(report.verdict);
-    replaceContent(
-      slot,
-      h(
-        'div',
-        { className: 'ai-report' },
-        h(
+        )
+      : null,
+    report.matchedMarkers.length > 0
+      ? h(
           'div',
-          { className: 'ai-score-head' },
-          h(
-            'div',
-            null,
-            h('strong', null, `Probabilité IA estimée : ${report.score}%`),
-            h('span', { className: 'ai-confidence' }, `Confiance : ${report.confidenceLabel} · ${report.stats.words} mots · ${report.stats.sentences} phrases`),
+          { className: 'ai-markers' },
+          ...report.matchedMarkers.slice(0, 6).map((marker) =>
+            h('span', { className: 'ai-marker-tag' }, `${marker.phrase}${marker.count > 1 ? ` ×${marker.count}` : ''}`),
           ),
-          h('span', { className: `badge badge-${tone}` }, report.verdictLabel),
-        ),
-        h(
+        )
+      : null,
+    report.verdict !== 'insufficient'
+      ? h(
           'div',
-          { className: 'ai-meter', 'aria-hidden': 'true' },
-          h('div', { className: `ai-meter-fill tone-${tone}`, style: { width: `${report.score}%` } }),
-        ),
-        report.reasons.length > 0
-          ? h('ul', { className: 'ai-reasons' }, ...report.reasons.map((r) => h('li', null, r)))
-          : null,
-        report.matchedMarkers.length > 0
-          ? h(
-              'div',
-              { className: 'ai-markers' },
-              h('span', { className: 'ai-markers-label' }, 'Signatures relevées :'),
-              ...report.matchedMarkers.slice(0, 6).map((m) =>
-                h('span', { className: 'ai-marker-chip' }, m.phrase, m.count > 1 ? ` ×${m.count}` : ''),
-              ),
-            )
-          : null,
-        h(
-          'div',
-          { className: 'ai-signals-grid' },
+          { className: 'ai-signals' },
           ...report.signals.map((sig) =>
             h(
               'div',
@@ -237,35 +102,141 @@ export function AiDetectionPanel({
               h('div', { className: 'ai-signal-meta' }, h('span', null, sig.label), h('strong', null, `${sig.score}%`)),
               h(
                 'div',
-                { className: 'ai-signal-bar' },
-                h('div', {
-                  className: 'ai-signal-bar-fill',
-                  style: {
-                    width: `${sig.score}%`,
-                    background: sig.score >= 65 ? '#dc2626' : sig.score >= 42 ? '#d97706' : '#0e6248',
-                  },
+                { className: 'ai-signal-bar', 'aria-hidden': 'true' },
+                h('span', {
+                  className: sig.score >= 65 ? 'tone-danger' : sig.score >= 42 ? 'tone-amber' : 'tone-green',
+                  style: { width: `${sig.score}%` },
                 }),
               ),
               h('small', null, sig.detail),
             ),
           ),
+        )
+      : null,
+  );
+}
+
+export function openAiAnalyzerModal() {
+  let text = '';
+  let fileError = null;
+  let fileName = null;
+  let busy = false;
+
+  openModal({
+    title: 'Analyse IA',
+    wide: true,
+    render: (close) => {
+      const container = h('div');
+      const textarea = h('textarea', {
+        rows: 6,
+        value: text,
+        placeholder: 'Collez la réponse d’un élève ou importez un fichier…',
+        onInput: (e) => {
+          text = e.currentTarget.value;
+          updateDynamic();
+        },
+      });
+      const wordCountEl = h('em', null, '0 mot(s)');
+      const errorSlot = h('div');
+      const fileLabelSlot = h('span', { className: 'muted', style: { fontSize: '12px' } });
+      const panelSlot = h('div');
+      const clearBtn = h('button', {
+        className: 'btn',
+        type: 'button',
+        style: { display: 'none' },
+        onClick: () => {
+          text = '';
+          fileName = null;
+          fileError = null;
+          textarea.value = '';
+          updateDynamic();
+        },
+      }, 'Effacer');
+
+      const fileInput = h('input', {
+        type: 'file',
+        accept: '.txt,.md,.csv,.tex,.py,.js,.ts,.docx,.pdf',
+        hidden: true,
+        tabIndex: -1,
+        'aria-hidden': 'true',
+        onChange: (e) => {
+          const file = e.currentTarget.files?.[0] ?? null;
+          e.currentTarget.value = '';
+          if (!file) return;
+          busy = true;
+          fileError = null;
+          fileName = file.name;
+          updateDynamic();
+          void extractTextFromFile(file)
+            .then((res) => {
+              if (!res.text) {
+                fileError = res.reason ?? 'Texte illisible.';
+                return;
+              }
+              text = res.text;
+              textarea.value = res.text;
+            })
+            .finally(() => {
+              busy = false;
+              updateDynamic();
+            });
+        },
+      });
+
+      const uploadBtn = h(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-small',
+          onClick: () => fileInput.click(),
+        },
+        Upload({ size: 14 }),
+        ' Importer TXT, DOCX ou PDF',
+      );
+
+      function updateDynamic() {
+        const report = analyzeSubmissionText(text);
+        wordCountEl.textContent = `${report.stats.words} mot(s)`;
+        uploadBtn.disabled = busy;
+        uploadBtn.replaceChildren(Upload({ size: 14 }), ` ${busy ? 'Lecture…' : 'Importer TXT, DOCX ou PDF'}`);
+        fileLabelSlot.textContent = fileName ?? '';
+        fileLabelSlot.style.display = fileName ? 'inline' : 'none';
+        if (fileError) {
+          replaceContent(errorSlot, h('div', { className: 'form-error', role: 'alert' }, fileError));
+        } else {
+          replaceContent(errorSlot);
+        }
+        clearBtn.style.display = text ? 'inline-flex' : 'none';
+        if (text.trim().length > 0) {
+          replaceContent(panelSlot, AiDetectionPanel({ report }));
+        } else {
+          replaceContent(
+            panelSlot,
+            h('div', { className: 'ai-empty-hint' }, FileSearch({ size: 18 }), h('span', null, 'Collez un texte pour calculer le score IA.')),
+          );
+        }
+      }
+
+      container.append(
+        h('div', { className: 'ai-modal-tools' }, uploadBtn, fileLabelSlot, fileInput),
+        errorSlot,
+        h(
+          'label',
+          { className: 'field' },
+          h('span', { className: 'field-label' }, h('span', null, 'Texte à vérifier'), wordCountEl),
+          textarea,
         ),
-      ),
-    );
-  }
+        panelSlot,
+        h(
+          'div',
+          { className: 'modal-actions' },
+          clearBtn,
+          h('button', { className: 'btn btn-primary', type: 'button', onClick: close }, 'Fermer'),
+        ),
+      );
 
-  if (hasStoredFile && initialWordCount < 20 && !autoAttempted) {
-    autoAttempted = true;
-    extractBusy = true;
-    void extractTextFromStoredAttachment(attachmentUrl).then((res) => {
-      if (!root.isConnected) return;
-      extractedText = res.text;
-      extractNote = res.reason ?? null;
-      extractBusy = false;
-      renderPanel();
-    });
-  }
-
-  renderPanel();
-  return root;
+      updateDynamic();
+      return container;
+    },
+  });
 }

@@ -60,14 +60,14 @@ export function getAvatarImageSrc(profile) {
   const resolved = resolveAvatarValue(profile);
   if (isWebpAvatar(resolved)) return resolved;
   const match = VALID_ID_PATTERN.exec(resolved);
-  if (match) return `/logos/${match[1]}/${match[2]}.webp`;
+  if (match) return `./logos/${match[1]}/${match[2]}.webp`;
   const catalogRole = normalizeCatalogRole(profile?.role);
   const idx = hashSeed(profile?.id || 'default') % LOGO_SLOTS.length;
-  return `/logos/${catalogRole}/${LOGO_SLOTS[idx]}.webp`;
+  return `./logos/${catalogRole}/${LOGO_SLOTS[idx]}.webp`;
 }
 
 export function getFallbackLogoSrc(role, fallbackId) {
   const catalogRole = normalizeCatalogRole(role);
   const idx = hashSeed(fallbackId || 'default') % LOGO_SLOTS.length;
-  return `/logos/${catalogRole}/${LOGO_SLOTS[idx]}.webp`;
+  return `./logos/${catalogRole}/${LOGO_SLOTS[idx]}.webp`;
 }

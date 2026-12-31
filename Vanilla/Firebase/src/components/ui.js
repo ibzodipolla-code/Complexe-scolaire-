@@ -1,7 +1,18 @@
 import { h } from '../core/dom.js';
-import { ExternalLink, FileText, Loader2, Search, X } from '../core/icons.js';
+import { Download, ExternalLink, FileText, Search, X } from '../core/icons.js';
 import { getAvatarImageSrc, getFallbackLogoSrc, resolveAvatarValue } from '../lib/avatars.js';
 import { createSchoolFileUrl, isSafeMediaUrl, sanitizeDownloadName } from '../lib/storage.js';
+
+export function Logo({ size = 28, className = '' } = {}) {
+  return h('img', {
+    src: './1797890145116.png',
+    alt: 'CSSE Sada Tamimou Wane',
+    width: size,
+    height: size,
+    className: className ? `official-logo ${className}` : 'official-logo',
+    style: { width: `${size}px`, height: `${size}px` },
+  });
+}
 
 export function UserAvatar({ profile, size = 34, radius = 6, className = '' }) {
   const initialSrc = getAvatarImageSrc(profile);
@@ -9,10 +20,10 @@ export function UserAvatar({ profile, size = 34, radius = 6, className = '' }) {
   const resolved = resolveAvatarValue(profile);
   let fallbackUsed = false;
 
-  const img = h('img', {
+  return h('img', {
     className: `user-avatar ${className}`.trim(),
     src: initialSrc,
-    alt: profile.full_name,
+    alt: profile.full_name || 'Utilisateur',
     width: size,
     height: size,
     loading: 'lazy',
@@ -30,20 +41,19 @@ export function UserAvatar({ profile, size = 34, radius = 6, className = '' }) {
       }
     },
   });
-  return img;
 }
 
 export function PageHeader({ title, subtitle = null, action = null }) {
   return h(
-    'header',
+    'div',
     { className: 'page-header' },
     h(
       'div',
       null,
       h('h1', null, title),
-      subtitle ? h('p', { className: 'page-sub' }, subtitle) : null,
+      subtitle ? h('p', null, subtitle) : null,
     ),
-    action ? h('div', { className: 'page-header-action' }, action) : null,
+    action || null,
   );
 }
 
@@ -55,8 +65,9 @@ export function KpiStrip({ items }) {
       h(
         'div',
         { className: 'kpi-cell' },
-        h('div', { className: 'kpi-value' }, String(item.value)),
-        h('div', { className: 'kpi-label' }, item.label),
+        h('span', null, item.label),
+        h('strong', null, String(item.value)),
+        item.note ? h('small', null, item.note) : null,
       ),
     ),
   );
@@ -65,19 +76,18 @@ export function KpiStrip({ items }) {
 export function FilterTabs({ options, value, onChange, label = 'Filtrer' }) {
   return h(
     'div',
-    { className: 'tabs', role: 'tablist', 'aria-label': label },
-    ...options.map((option) =>
+    { className: 'filter-tabs', role: 'tablist', 'aria-label': label },
+    ...options.map((opt) =>
       h(
         'button',
         {
           type: 'button',
           role: 'tab',
-          'aria-selected': value === option.id ? 'true' : 'false',
-          className: value === option.id ? 'tab on' : 'tab',
-          onClick: () => onChange(option.id),
+          'aria-selected': value === opt.id ? 'true' : 'false',
+          className: value === opt.id ? 'on' : '',
+          onClick: () => onChange(opt.id),
         },
-        option.label,
-        option.count !== undefined ? h('span', { className: 'tab-count' }, String(option.count)) : null,
+        `${opt.label}${typeof opt.count === 'number' ? ` (${opt.count})` : ''}`,
       ),
     ),
   );
@@ -91,46 +101,58 @@ export function SearchBar({ value, onChange, placeholder = 'Rechercher…', labe
     'aria-label': label,
     onInput: (e) => onChange(e.currentTarget.value),
   });
-  return h('div', { className: 'search' }, Search({ size: 15 }), input);
+  return h('div', { className: 'search-box' }, Search({ size: 15 }), input);
 }
 
 export function Badge({ tone = 'gray', children }) {
-  return h('span', { className: `badge badge-${tone}` }, children);
+  return h(
+    'span',
+    { className: `status-label status-${tone}` },
+    h('span', { className: 'status-mark', 'aria-hidden': 'true' }),
+    h('span', null, children),
+  );
 }
 
-export function Field({ label, hint = null, control, htmlFor = null }) {
+export function Field({ label, hint = null, control }) {
   return h(
-    'div',
+    'label',
     { className: 'field' },
     h(
-      'label',
-      htmlFor ? { htmlFor } : null,
+      'span',
+      { className: 'field-label' },
       h('span', null, label),
-      hint ? h('small', null, hint) : null,
+      hint ? h('em', null, hint) : null,
     ),
     control,
   );
 }
 
 export function MetaLine({ items }) {
-  const valid = items.filter(Boolean);
+  const valid = (items ?? []).filter((item) => Boolean(item && String(item).trim()));
   if (valid.length === 0) return null;
   const nodes = [];
   valid.forEach((item, index) => {
-    if (index > 0) nodes.push(h('span', { 'aria-hidden': 'true' }, '·'));
-    nodes.push(h('span', null, item));
+    nodes.push(
+      h(
+        'span',
+        { className: 'meta-item' },
+        index > 0 ? h('span', { className: 'meta-sep', 'aria-hidden': 'true' }, '·') : null,
+        h('span', null, item),
+      ),
+    );
   });
   return h('div', { className: 'meta-line' }, ...nodes);
 }
 
-export function EmptyState({ icon, title, subtitle = null, action = null }) {
+export function EmptyState({ icon, title, hint = null, subtitle = null, action = null }) {
+  const text = hint ?? subtitle;
   return h(
     'div',
     { className: 'empty' },
-    h('div', { className: 'empty-icon' }, icon),
+    icon,
     h('strong', null, title),
-    subtitle ? h('p', null, subtitle) : null,
-    action ? h('div', { className: 'empty-action' }, action) : null,
+    text ? h('p', null, text) : null,
+    action ? h('div', { style: { marginTop: '6px' } }, action) : null,
   );
 }
 
@@ -149,14 +171,20 @@ export function openModal({ title, wide = false, onClose = null, render }) {
     onClose?.();
   }
 
-  const body = h('div', { className: 'modal-body-slot' });
+  const body = h('div');
   const modalBox = h(
     'div',
-    { className: wide ? 'modal modal-wide' : 'modal' },
+    {
+      className: wide ? 'modal modal-wide' : 'modal',
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-label': title,
+      onMouseDown: (event) => event.stopPropagation(),
+    },
     h(
       'div',
       { className: 'modal-head' },
-      h('h3', { id: 'modal-title-heading' }, title),
+      h('h2', null, title),
       h(
         'button',
         {
@@ -165,7 +193,7 @@ export function openModal({ title, wide = false, onClose = null, render }) {
           'aria-label': 'Fermer',
           onClick: close,
         },
-        X({ size: 17 }),
+        X({ size: 18 }),
       ),
     ),
     body,
@@ -174,13 +202,9 @@ export function openModal({ title, wide = false, onClose = null, render }) {
   const backdrop = h(
     'div',
     {
-      className: 'modal-backdrop',
-      role: 'dialog',
-      'aria-modal': 'true',
-      'aria-labelledby': 'modal-title-heading',
-      onMouseDown: (event) => {
-        if (event.target === backdrop) close();
-      },
+      className: 'backdrop',
+      role: 'presentation',
+      onMouseDown: close,
     },
     modalBox,
   );
@@ -213,149 +237,137 @@ export function openConfirmDialog({
   );
   const cancelBtn = h('button', { type: 'button', className: 'btn' }, cancelLabel);
 
-  const { close } = openModal({
-    title,
-    render: (doClose) => {
-      cancelBtn.addEventListener('click', () => {
-        if (!busy) doClose();
-      });
-      confirmBtn.addEventListener('click', async () => {
-        if (busy) return;
-        busy = true;
-        confirmBtn.disabled = true;
-        cancelBtn.disabled = true;
-        confirmBtn.textContent = '…';
-        try {
-          await onConfirm();
-          doClose();
-        } catch {
-          busy = false;
-          confirmBtn.disabled = false;
-          cancelBtn.disabled = false;
-          confirmBtn.textContent = confirmLabel;
-        }
-      });
-      return h(
-        'div',
-        null,
-        h('p', { className: 'modal-sub' }, message),
-        h('div', { className: 'modal-actions' }, cancelBtn, confirmBtn),
-      );
-    },
-  });
-  return { close };
-}
+  const previousFocus = document.activeElement;
+  const onKeyDown = (event) => {
+    if (event.key === 'Escape' && !busy) close();
+  };
 
-export function AttachmentPreview({ path, label = 'Document joint', compact = false }) {
-  const wrap = h(
+  function close() {
+    document.removeEventListener('keydown', onKeyDown);
+    if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+    if (previousFocus && typeof previousFocus.focus === 'function') {
+      previousFocus.focus();
+    }
+  }
+
+  cancelBtn.addEventListener('click', () => {
+    if (!busy) close();
+  });
+  confirmBtn.addEventListener('click', async () => {
+    if (busy) return;
+    busy = true;
+    confirmBtn.disabled = true;
+    cancelBtn.disabled = true;
+    confirmBtn.textContent = '…';
+    try {
+      await onConfirm();
+      close();
+    } catch {
+      busy = false;
+      confirmBtn.disabled = false;
+      cancelBtn.disabled = false;
+      confirmBtn.textContent = confirmLabel;
+    }
+  });
+
+  const backdrop = h(
     'div',
-    { className: compact ? 'attachment-block compact' : 'attachment-block' },
+    {
+      className: 'backdrop',
+      role: 'presentation',
+      onMouseDown: () => {
+        if (!busy) close();
+      },
+    },
     h(
       'div',
-      { className: 'attachment-loading' },
-      Loader2({ size: 15, className: 'spin' }),
-      ' ',
-      'Chargement du document…',
+      {
+        className: 'modal confirm-modal',
+        role: 'alertdialog',
+        'aria-modal': 'true',
+        'aria-label': title,
+        onMouseDown: (event) => event.stopPropagation(),
+      },
+      h('div', { className: 'modal-head' }, h('h2', null, title)),
+      h('p', { className: 'modal-sub' }, message),
+      h('div', { className: 'modal-actions' }, cancelBtn, confirmBtn),
     ),
   );
 
+  document.addEventListener('keydown', onKeyDown);
+  document.body.appendChild(backdrop);
+  return { close };
+}
+
+function openImageLightbox(url, label) {
+  const previousFocus = document.activeElement;
+  const onKey = (event) => {
+    if (event.key === 'Escape') close();
+  };
+  function close() {
+    document.removeEventListener('keydown', onKey);
+    if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+    if (previousFocus && typeof previousFocus.focus === 'function') previousFocus.focus();
+  }
+  const backdrop = h(
+    'div',
+    { className: 'backdrop', role: 'presentation', onClick: close },
+    h(
+      'div',
+      {
+        className: 'attach-lightbox',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': label,
+        onClick: (event) => event.stopPropagation(),
+      },
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'icon-btn attach-lightbox-close',
+          'aria-label': 'Fermer l’aperçu',
+          onClick: close,
+        },
+        X({ size: 18 }),
+      ),
+      h('img', { src: url, alt: label }),
+    ),
+  );
+  document.addEventListener('keydown', onKey);
+  document.body.appendChild(backdrop);
+}
+
+export function AttachmentPreview({ path, label = 'Document joint', compact = false }) {
   const clean = String(path ?? '').trim();
   if (!clean) return h('span');
 
-  const isExternalHttp = clean.startsWith('http://') || clean.startsWith('https://');
-  const lower = clean.toLowerCase();
-  const isMedia = clean.startsWith('media:');
-  const looksImage =
-    isMedia ||
-    lower.startsWith('data:image/') ||
-    /\.(png|jpe?g|webp|gif|bmp)(\?|$)/i.test(clean);
-  const looksPdf =
-    lower.startsWith('data:application/pdf') ||
-    /\.pdf(\?|$)/i.test(clean);
+  const safeDirect = isSafeMediaUrl(clean) && (clean.startsWith('http://') || clean.startsWith('https://') || clean.startsWith('data:'))
+    ? clean
+    : null;
 
-  const renderLinkOnly = (safeUrl) => {
-    wrap.replaceChildren(
-      h(
-        'div',
-        { className: 'attachment-link-row' },
-        h(
-          'a',
-          {
-            className: 'link-ext',
-            href: safeUrl,
-            target: '_blank',
-            rel: 'noopener noreferrer',
-          },
-          FileText({ size: 14 }),
-          ' ',
-          label,
-          ' ',
-          ExternalLink({ size: 13 }),
-        ),
-      ),
+  const wrap = h('span', { className: 'attach-preview-slot' });
+
+  const renderForUrl = (url) => {
+    const isImage = Boolean(
+      url &&
+        (url.startsWith('data:image/webp;') ||
+          url.startsWith('data:image/png;') ||
+          url.startsWith('data:image/jpeg;') ||
+          url.startsWith('data:image/gif;') ||
+          (!url.startsWith('data:') &&
+            (/\.(png|jpe?g|webp|gif)(\?|#|$)/i.test(clean) || /\.(png|jpe?g|webp|gif)(\?|#|$)/i.test(url)))),
     );
-  };
 
-  const resolveAndMount = async () => {
-    if (isExternalHttp && !clean.startsWith('data:') && !isMedia) {
-      if (!isSafeMediaUrl(clean)) {
-        wrap.replaceChildren(h('span', { className: 'muted' }, 'Lien non valide'));
-        return;
-      }
-      renderLinkOnly(clean);
-      return;
-    }
-
-    const url = await createSchoolFileUrl(clean);
-    if (!wrap.isConnected) return;
-    if (!url || !isSafeMediaUrl(url)) {
-      wrap.replaceChildren(h('span', { className: 'muted' }, 'Document inaccessible'));
-      return;
-    }
-
-    const effectiveImage = looksImage || url.startsWith('data:image/');
-    const effectivePdf = looksPdf || url.startsWith('data:application/pdf');
-
-    if (effectiveImage) {
-      const openPreview = () => {
-        openModal({
-          title: label,
-          wide: true,
-          render: () =>
-            h(
-              'div',
-              { className: 'attachment-modal-view' },
-              h('img', {
-                src: url,
-                alt: label,
-                style: { maxWidth: '100%', maxHeight: '72vh', display: 'block', margin: '0 auto', borderRadius: '6px' },
-              }),
-              h(
-                'div',
-                { className: 'modal-actions', style: { marginTop: '14px' } },
-                h(
-                  'a',
-                  {
-                    className: 'btn btn-primary btn-small',
-                    href: url,
-                    download: sanitizeDownloadName(label, 'image.webp'),
-                    rel: 'noopener noreferrer',
-                  },
-                  'Télécharger',
-                ),
-              ),
-            ),
-        });
-      };
-
+    if (isImage && url) {
       wrap.replaceChildren(
         h(
           'button',
           {
             type: 'button',
-            className: compact ? 'attachment-image-btn compact' : 'attachment-image-btn',
-            onClick: openPreview,
-            title: 'Agrandir',
+            className: compact ? 'attach-thumb attach-thumb-compact' : 'attach-thumb',
+            onClick: () => openImageLightbox(url, label),
+            title: `Agrandir ${label}`,
           },
           h('img', { src: url, alt: label, loading: 'lazy' }),
         ),
@@ -363,72 +375,51 @@ export function AttachmentPreview({ path, label = 'Document joint', compact = fa
       return;
     }
 
-    if (effectivePdf) {
-      wrap.replaceChildren(
-        h(
-          'div',
-          { className: 'attachment-link-row' },
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'link-ext',
-              onClick: () =>
-                openModal({
-                  title: label,
-                  wide: true,
-                  render: () =>
-                    h(
-                      'div',
-                      { className: 'attachment-modal-view' },
-                      h('iframe', {
-                        src: url,
-                        title: label,
-                        sandbox: 'allow-same-origin',
-                        style: { width: '100%', height: '68vh', border: '1px solid var(--line)', borderRadius: '6px', background: '#fff' },
-                      }),
-                      h(
-                        'div',
-                        { className: 'modal-actions', style: { marginTop: '14px' } },
-                        h(
-                          'a',
-                          {
-                            className: 'btn btn-primary btn-small',
-                            href: url,
-                            download: sanitizeDownloadName(label, 'document.pdf'),
-                            rel: 'noopener noreferrer',
-                          },
-                          'Télécharger le PDF',
-                        ),
-                      ),
-                    ),
-                }),
-            },
-            FileText({ size: 14 }),
-            ' ',
-            label,
-            ' ',
-            ExternalLink({ size: 13 }),
-          ),
-          ' ',
-          h(
-            'a',
-            {
-              className: 'btn btn-small',
-              href: url,
-              download: sanitizeDownloadName(label, 'document.pdf'),
-              rel: 'noopener noreferrer',
-            },
-            'Télécharger',
-          ),
-        ),
-      );
-      return;
-    }
-
-    renderLinkOnly(url);
+    const isDataDoc = Boolean(url && url.startsWith('data:'));
+    wrap.replaceChildren(
+      h(
+        'button',
+        {
+          className: 'file-chip',
+          type: 'button',
+          style: { cursor: url ? 'pointer' : 'default' },
+          onClick: () => {
+            if (!url || !isSafeMediaUrl(url)) return;
+            const link = document.createElement('a');
+            link.href = url;
+            if (isDataDoc) {
+              link.download = sanitizeDownloadName(label);
+            } else {
+              link.target = '_blank';
+              link.rel = 'noopener noreferrer';
+            }
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+          },
+        },
+        FileText({ size: 13 }),
+        h('span', null, label),
+        isDataDoc ? Download({ size: 12 }) : ExternalLink({ size: 12 }),
+      ),
+    );
   };
 
-  setTimeout(() => void resolveAndMount(), 0);
+  if (safeDirect) {
+    renderForUrl(safeDirect);
+    return wrap;
+  }
+
+  if (clean.startsWith('http://') || clean.startsWith('https://') || clean.startsWith('data:') || clean.startsWith('javascript:')) {
+    renderForUrl(null);
+    return wrap;
+  }
+
+  renderForUrl(null);
+  void createSchoolFileUrl(clean).then((resolved) => {
+    if (!wrap.isConnected) return;
+    renderForUrl(resolved && isSafeMediaUrl(resolved) ? resolved : null);
+  });
+
   return wrap;
 }
