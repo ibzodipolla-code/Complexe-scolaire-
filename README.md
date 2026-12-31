@@ -1,6 +1,6 @@
 # Plateforme CSSE-SADA — Complexe Scolaire Scientifique d’Excellence Sada Tamimou Wane
 
-Application web officielle du **Complexe Scolaire Scientifique d’Excellence Sada Tamimou Wane** (Mbour, Sénégal).
+Application web officielle du **Complexe Scolaire Scientifique d’Excellence Sada Tamimou Wane** (Mbour, Sénégal). Mis à jour avec les éditions structurées Node.js et Vanilla (avec zips intégrés).
 
 Le dépôt est structuré pour vous permettre **d’utiliser directement l’édition adaptée à votre infrastructure** tout en conservant l’application principale active à la racine (`src/` + `public/`).
 
