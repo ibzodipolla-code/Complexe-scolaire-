@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, orderBy, query, serverTimestamp, setDoc, updateDoc, where } from 'firebase/firestore';
-import { ArrowLeftRight, Check, ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowLeftRight, BookOpen, Check, ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, Lock, MoreHorizontal, Pencil, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import SettingsScreen from '@/SettingsScreen';
 import Messenger from '@/Messenger';
 import Mailbox from '@/Mailbox';
@@ -15,6 +15,7 @@ import {
   getStudentPassword,
   isIdentifierTaken,
   setAccountPassword,
+  verifyAdminPassword,
 } from '@/lib/auth';
 import { downloadClassRosterPdf } from '@/lib/classPdf';
 import { isSafeHttpUrl, isSafeMediaUrl } from '@/lib/storage';
@@ -30,10 +31,11 @@ import {
   fetchProfilesOfStudents,
   fetchSubjects,
   fetchTrash,
-  fetchTeacherAssignments,
+  fetchTeacherAssignmentDetails,
   purgeObsoleteAccounts,
   purgeTrashEntry,
   restoreFromTrash,
+  subscribeClasses,
   type ContactChannel,
   type ContactRequest,
   type GalleryItem,
@@ -245,6 +247,9 @@ export default function AdminApp({ profile }: { profile: Profile }) {
 
   useEffect(() => {
     void loadAll();
+    return subscribeClasses((nextClasses) => {
+      setClasses(nextClasses);
+    });
   }, []);
 
   if (loading) return <div className="boot">Chargement…</div>;
@@ -354,6 +359,8 @@ export default function AdminApp({ profile }: { profile: Profile }) {
         authorId={profile.id}
         onCreated={(item) => setAnnouncements((current) => [item, ...current])}
         onDelete={async (id) => {
+          const target = announcements.find((item) => item.id === id);
+          if (!target || target.author_id !== profile.id) return;
           const message = await deleteWithTrash('announcements', id);
           if (message) return;
           setAnnouncements((current) => current.filter((item) => item.id !== id));
@@ -1171,19 +1178,6 @@ function AccountsScreen({
     [teachers, q],
   );
 
-  const toggleReinforcement = async (teacher: Profile): Promise<void> => {
-    setOpenMenuId(null);
-    try {
-      await updateDoc(doc(db, 'profiles', teacher.id), {
-        can_add_reinforcement: teacher.can_add_reinforcement !== true,
-        updated_at: serverTimestamp(),
-      });
-      onUpdated();
-    } catch {
-      /* ignore */
-    }
-  };
-
   const confirmDelete = async (): Promise<void> => {
     if (!toDelete || deleteBusy) return;
     setDeleteBusy(true);
@@ -1272,9 +1266,6 @@ function AccountsScreen({
                           </button>
                           <button type="button" role="menuitem" onClick={() => { setOpenMenuId(null); onEditSubject(item); }}>
                             {item.subject ? `Matière (${item.subject})` : 'Matière'}
-                          </button>
-                          <button type="button" role="menuitem" onClick={() => void toggleReinforcement(item)}>
-                            {item.can_add_reinforcement ? 'Retirer renforcement' : 'Autoriser renforcement'}
                           </button>
                           <button type="button" role="menuitem" onClick={() => { setOpenMenuId(null); onRename(item); }}>
                             Renommer
@@ -1395,16 +1386,22 @@ function ClassesScreen({
   onDeleted: () => void;
   onClassesChanged: () => void;
 }) {
-  const [trackFilter, setTrackFilter] = useState<'all' | 'ecole' | 'renforcement'>('all');
+  const [selectedTrack, setSelectedTrack] = useState<Track | null>(null);
+  const [openMenuClassId, setOpenMenuClassId] = useState<string | null>(null);
   const [creatingClass, setCreatingClass] = useState(false);
   const [newClassName, setNewClassName] = useState('');
   const [newClassLevel, setNewClassLevel] = useState<number>(2);
   const [classError, setClassError] = useState<string | null>(null);
   const [classBusy, setClassBusy] = useState(false);
-  const [classToDelete, setClassToDelete] = useState<ClassInfo | null>(null);
+  const [deleteStep, setDeleteStep] = useState<{ cls: ClassInfo; stage: 'confirm' | 'password' } | null>(null);
+  const [adminPassword, setAdminPassword] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
+  const [deleteClassError, setDeleteClassError] = useState<string | null>(null);
+  const [deleteClassSuccess, setDeleteClassSuccess] = useState<string | null>(null);
   const [studentToDelete, setStudentToDelete] = useState<Profile | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [teacherMap, setTeacherMap] = useState<Record<string, string[]>>({});
+  const menuListRef = useRef<HTMLDivElement | null>(null);
 
   const activeClass = useMemo(
     () => (selectedClassId ? classes.find((c) => c.id === selectedClassId) ?? null : null),
@@ -1412,48 +1409,84 @@ function ClassesScreen({
   );
 
   useEffect(() => {
-    onClassLabelChange?.(activeClass ? activeClass.name : null);
-    setTrackFilter('all');
-  }, [activeClass, onClassLabelChange]);
+    setSelectedTrack(null);
+  }, [selectedClassId]);
+
+  useEffect(() => {
+    if (!activeClass) {
+      onClassLabelChange?.(null);
+    } else if (selectedTrack === 'ecole') {
+      onClassLabelChange?.(`${activeClass.name} · Cours`);
+    } else if (selectedTrack === 'renforcement') {
+      onClassLabelChange?.(`${activeClass.name} · Avancé`);
+    } else {
+      onClassLabelChange?.(activeClass.name);
+    }
+  }, [activeClass, selectedTrack, onClassLabelChange]);
+
+  useEffect(() => {
+    if (!openMenuClassId) return;
+    const onPointer = (event: MouseEvent): void => {
+      if (menuListRef.current && !menuListRef.current.contains(event.target as Node)) {
+        setOpenMenuClassId(null);
+      }
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setOpenMenuClassId(null);
+    };
+    document.addEventListener('mousedown', onPointer);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointer);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [openMenuClassId]);
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       const entries = await Promise.all(
-        teachers.map(async (t) => [t.full_name, await fetchTeacherAssignments(t.id)] as const),
+        teachers.map(async (t) => [t.full_name, await fetchTeacherAssignmentDetails(t.id)] as const),
       );
       if (cancelled) return;
-      const byClass: Record<string, string[]> = {};
-      for (const [name, ids] of entries) {
-        for (const cid of ids) {
-          byClass[cid] = [...(byClass[cid] ?? []), name];
+      const byClass: Record<string, Map<string, Set<'ecole' | 'renforcement'>>> = {};
+      for (const [name, list] of entries) {
+        for (const item of list) {
+          byClass[item.class_id] ??= new Map();
+          const tracks = byClass[item.class_id].get(name) ?? new Set<'ecole' | 'renforcement'>();
+          tracks.add(item.track);
+          byClass[item.class_id].set(name, tracks);
         }
       }
-      setTeacherMap(byClass);
+      const formatted: Record<string, string[]> = {};
+      for (const [cid, map] of Object.entries(byClass)) {
+        formatted[cid] = [...map.entries()].map(([name, tracks]) => {
+          if (tracks.has('ecole') && tracks.has('renforcement')) return `${name} (Cours & Avancé)`;
+          if (tracks.has('renforcement')) return `${name} (Avancé)`;
+          return name;
+        });
+      }
+      setTeacherMap(formatted);
     })();
     return () => {
       cancelled = true;
     };
-  }, [teachers]);
+  }, [teachers, classes]);
 
   const activeStudents = useMemo(
     () => (activeClass ? students.filter((s) => s.class_id === activeClass.id) : []),
     [activeClass, students],
   );
-  const activeCourse = useMemo(
-    () => activeStudents.filter((s) => s.track !== 'renforcement').length,
+  const courseRoster = useMemo(
+    () => activeStudents.filter((s) => s.track !== 'renforcement'),
     [activeStudents],
   );
-  const activeReinf = useMemo(
-    () => activeStudents.filter((s) => s.track === 'renforcement').length,
+  const advancedRoster = useMemo(
+    () => activeStudents.filter((s) => s.track === 'renforcement'),
     [activeStudents],
   );
-  const filteredRoster = useMemo(() => {
-    if (trackFilter === 'all') return activeStudents;
-    return activeStudents.filter((s) =>
-      trackFilter === 'renforcement' ? s.track === 'renforcement' : s.track !== 'renforcement',
-    );
-  }, [activeStudents, trackFilter]);
+  const trackRoster = selectedTrack === 'renforcement' ? advancedRoster : courseRoster;
+  const activeTrackLabel = selectedTrack === 'renforcement' ? 'Avancé' : 'Cours';
 
   const handleCreateClass = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
@@ -1464,26 +1497,61 @@ function ClassesScreen({
     }
     setClassBusy(true);
     setClassError(null);
+    setDeleteClassSuccess(null);
     try {
       const created = await createClassInDb(clean, newClassLevel);
       setCreatingClass(false);
       onClassesChanged();
       onSelectClass(created.id);
-    } catch {
-      setClassError('La classe n’a pas pu être créée.');
+    } catch (err) {
+      setClassError(err instanceof Error ? err.message : 'La classe n’a pas pu être créée.');
     } finally {
       setClassBusy(false);
     }
   };
 
-  const handleDeleteClass = async (): Promise<void> => {
-    if (!classToDelete) return;
+  const openClassDeleteStep = (cls: ClassInfo): void => {
+    setOpenMenuClassId(null);
+    setDeleteClassError(null);
+    setDeleteClassSuccess(null);
+    setAdminPassword('');
+    setShowAdminPassword(false);
+    setDeleteStep({ cls, stage: 'confirm' });
+  };
+
+  const closeClassDeleteStep = (): void => {
+    if (deleteBusy) return;
+    setDeleteStep(null);
+    setAdminPassword('');
+    setShowAdminPassword(false);
+    setDeleteClassError(null);
+  };
+
+  const handleConfirmDeleteWithPassword = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault();
+    if (!deleteStep || deleteStep.stage !== 'password' || deleteBusy) return;
+    setDeleteClassError(null);
     setDeleteBusy(true);
     try {
-      await deleteClassFromDb(classToDelete.id);
-      setClassToDelete(null);
-      onSelectClass(null);
+      const check = await verifyAdminPassword(adminPassword);
+      if (!check.ok) {
+        setDeleteClassError(check.error ?? 'Mot de passe administrateur incorrect.');
+        return;
+      }
+      const removedId = deleteStep.cls.id;
+      const removedName = deleteStep.cls.name;
+      await deleteClassFromDb(removedId);
+      setDeleteStep(null);
+      setAdminPassword('');
+      setShowAdminPassword(false);
+      if (selectedClassId === removedId) {
+        setSelectedTrack(null);
+        onSelectClass(null);
+      }
+      setDeleteClassSuccess(`La classe « ${removedName} » a été supprimée.`);
       onClassesChanged();
+    } catch {
+      setDeleteClassError('La classe n’a pas pu être supprimée. Réessayez.');
     } finally {
       setDeleteBusy(false);
     }
@@ -1501,24 +1569,48 @@ function ClassesScreen({
     }
   };
 
+  const targetClassStudentCount = deleteStep
+    ? students.filter((s) => s.class_id === deleteStep.cls.id).length
+    : 0;
+
   return (
     <>
       {!activeClass ? (
         <>
           <PageHeader
             title="Classes"
-            subtitle="Sélectionnez une classe pour consulter ses élèves, ses identifiants et son export PDF."
+            subtitle="Sélectionnez une classe pour ouvrir les voies Cours et Avancé."
             action={
-              <button className="btn btn-primary" type="button" onClick={() => { setClassError(null); setNewClassName(''); setCreatingClass(true); }}>
+              <button
+                className="btn btn-primary"
+                type="button"
+                onClick={() => {
+                  setClassError(null);
+                  setDeleteClassSuccess(null);
+                  setNewClassName('');
+                  setCreatingClass(true);
+                }}
+              >
                 <Plus size={15} /> Nouvelle classe
               </button>
             }
           />
 
+          {deleteClassSuccess && (
+            <div className="form-success" role="status" style={{ maxWidth: 820, marginBottom: 14 }}>
+              {deleteClassSuccess}
+            </div>
+          )}
+
           {classes.length === 0 ? (
             <EmptyState icon={<IconOpenBook size={24} />} title="Aucune classe" />
           ) : (
-            <div className="settings-menu-list classes-menu-list" role="navigation" aria-label="Liste des classes">
+            <div
+              ref={menuListRef}
+              className="settings-menu-list classes-menu-list"
+              role="navigation"
+              aria-label="Liste des classes"
+            >
               {classes.map((cls) => {
                 const clsStudents = students.filter((s) => s.class_id === cls.id);
                 const cCount = clsStudents.filter((s) => s.track !== 'renforcement').length;
@@ -1527,30 +1619,81 @@ function ClassesScreen({
                 const teachersLabel = (teacherMap[cls.id]?.length ?? 0) > 0
                   ? `Prof. : ${teacherMap[cls.id].join(', ')}`
                   : 'Aucun professeur';
+                const menuOpen = openMenuClassId === cls.id;
                 return (
-                  <button
-                    key={cls.id}
-                    type="button"
-                    className="settings-menu-card"
-                    onClick={() => onSelectClass(cls.id)}
-                  >
-                    <span className="settings-menu-icon" aria-hidden="true">
-                      <IconOpenBook size={18} />
-                    </span>
-                    <span className="settings-menu-body">
-                      <strong>{cls.name}</strong>
-                      <span>
-                        {levelLabelOf(cls.level)} · {total} {total > 1 ? 'élèves' : 'élève'} ({cCount} en cours, {rCount} renforcement) · {teachersLabel}
+                  <div className="class-row-card" key={cls.id}>
+                    <button
+                      type="button"
+                      className="class-row-main"
+                      onClick={() => {
+                        setOpenMenuClassId(null);
+                        setDeleteClassSuccess(null);
+                        onSelectClass(cls.id);
+                      }}
+                    >
+                      <span className="settings-menu-icon" aria-hidden="true">
+                        <IconOpenBook size={18} />
                       </span>
-                    </span>
-                    <ChevronRight size={17} className="settings-menu-arrow" aria-hidden="true" />
-                  </button>
+                      <span className="settings-menu-body">
+                        <strong>{cls.name}</strong>
+                        <span>
+                          {levelLabelOf(cls.level)} · {total} {total > 1 ? 'élèves' : 'élève'} ({cCount} cours, {rCount} avancé) · {teachersLabel}
+                        </span>
+                      </span>
+                      <ChevronRight size={17} className="settings-menu-arrow" aria-hidden="true" />
+                    </button>
+                    <div className="teacher-menu-anchor class-row-menu">
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label={`Actions pour ${cls.name}`}
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
+                        onClick={() => setOpenMenuClassId((cur) => (cur === cls.id ? null : cls.id))}
+                      >
+                        <MoreHorizontal size={18} />
+                      </button>
+                      {menuOpen && (
+                        <div className="action-menu" role="menu">
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenMenuClassId(null);
+                              setDeleteClassSuccess(null);
+                              onSelectClass(cls.id);
+                            }}
+                          >
+                            Ouvrir la classe
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenMenuClassId(null);
+                              downloadClassRosterPdf(cls.name, clsStudents);
+                            }}
+                          >
+                            Exporter en PDF
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="danger"
+                            onClick={() => openClassDeleteStep(cls)}
+                          >
+                            Supprimer
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 );
               })}
             </div>
           )}
         </>
-      ) : (
+      ) : !selectedTrack ? (
         <>
           <button
             type="button"
@@ -1562,7 +1705,70 @@ function ClassesScreen({
 
           <PageHeader
             title={activeClass.name}
-            subtitle={`${levelLabelOf(activeClass.level)} · ${activeCourse} en cours · ${activeReinf} en renforcement · ${
+            subtitle={`${levelLabelOf(activeClass.level)} · ${activeStudents.length} ${activeStudents.length > 1 ? 'élèves' : 'élève'} · ${
+              (teacherMap[activeClass.id]?.length ?? 0) > 0
+                ? `Prof. : ${teacherMap[activeClass.id].join(', ')}`
+                : 'Aucun professeur attribué'
+            }`}
+          />
+
+          <div className="class-track-panel-grid" role="region" aria-label={`Choix de la voie pour ${activeClass.name}`}>
+            <button
+              type="button"
+              className="class-track-card"
+              onClick={() => setSelectedTrack('ecole')}
+            >
+              <div className="class-track-card-top">
+                <span className="class-track-icon is-course" aria-hidden="true">
+                  <BookOpen size={22} />
+                </span>
+                <ChevronRight size={18} className="settings-menu-arrow" aria-hidden="true" />
+              </div>
+              <div className="class-track-card-body">
+                <strong>Cours</strong>
+                <span>Classes régulières de {activeClass.name}</span>
+              </div>
+              <div className="class-track-card-foot">
+                <span>{courseRoster.length} {courseRoster.length > 1 ? 'élèves' : 'élève'}</span>
+                <Badge tone="blue">Cours</Badge>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              className="class-track-card"
+              onClick={() => setSelectedTrack('renforcement')}
+            >
+              <div className="class-track-card-top">
+                <span className="class-track-icon is-advanced" aria-hidden="true">
+                  <Sparkles size={22} />
+                </span>
+                <ChevronRight size={18} className="settings-menu-arrow" aria-hidden="true" />
+              </div>
+              <div className="class-track-card-body">
+                <strong>Avancé</strong>
+                <span>Renforcement scolaire de {activeClass.name}</span>
+              </div>
+              <div className="class-track-card-foot">
+                <span>{advancedRoster.length} {advancedRoster.length > 1 ? 'élèves' : 'élève'}</span>
+                <Badge tone="amber">Avancé</Badge>
+              </div>
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <button
+            type="button"
+            className="class-back-link"
+            onClick={() => setSelectedTrack(null)}
+          >
+            <ChevronLeft size={15} /> {activeClass.name}
+          </button>
+
+          <PageHeader
+            title={`${activeClass.name} · ${activeTrackLabel}`}
+            subtitle={`${levelLabelOf(activeClass.level)} · ${trackRoster.length} ${trackRoster.length > 1 ? 'élèves' : 'élève'} · ${
               (teacherMap[activeClass.id]?.length ?? 0) > 0
                 ? `Prof. : ${teacherMap[activeClass.id].join(', ')}`
                 : 'Aucun professeur attribué'
@@ -1572,100 +1778,89 @@ function ClassesScreen({
                 <button
                   className="btn btn-small"
                   type="button"
-                  onClick={() => downloadClassRosterPdf(activeClass.name, activeStudents)}
-                  title={`Télécharger la liste PDF de ${activeClass.name}`}
+                  onClick={() =>
+                    downloadClassRosterPdf(`${activeClass.name} - ${activeTrackLabel}`, trackRoster)
+                  }
+                  title={`Télécharger la liste PDF (${activeTrackLabel}) de ${activeClass.name}`}
                 >
                   <Download size={14} /> Télécharger PDF
                 </button>
                 <button
                   className="btn btn-primary btn-small"
                   type="button"
-                  onClick={() =>
-                    onNewStudentInClass(
-                      activeClass.id,
-                      trackFilter === 'renforcement' ? 'renforcement' : 'ecole',
-                    )
-                  }
+                  onClick={() => onNewStudentInClass(activeClass.id, selectedTrack)}
                 >
                   <Plus size={14} /> Ajouter un élève
                 </button>
-                {activeStudents.length === 0 && (
-                  <button
-                    className="btn btn-danger btn-small"
-                    type="button"
-                    onClick={() => setClassToDelete(activeClass)}
-                  >
-                    <Trash2 size={14} /> Supprimer
-                  </button>
-                )}
               </div>
             }
           />
 
           <div className="panel table-wrap">
-            <div className="table-header" style={{ flexWrap: 'wrap' }}>
-              <h2>Élèves de {activeClass.name}</h2>
-              <div className="table-actions">
-                <FilterTabs
-                  label="Filtrer par voie"
-                  value={trackFilter}
-                  onChange={setTrackFilter}
-                  options={[
-                    { id: 'all', label: 'Tous', count: activeStudents.length },
-                    { id: 'ecole', label: 'En cours', count: activeCourse },
-                    { id: 'renforcement', label: 'En renforcement', count: activeReinf },
-                  ]}
-                />
-              </div>
+            <div className="table-header">
+              <h2>Élèves · {activeTrackLabel}</h2>
+              <span>{trackRoster.length}</span>
             </div>
 
-              {filteredRoster.length === 0 ? (
-                <EmptyState
-                  icon={<IconAccountId size={24} />}
-                  title={
-                    trackFilter === 'renforcement'
-                      ? `Aucun élève en renforcement en ${activeClass.name}`
-                      : trackFilter === 'ecole'
-                        ? `Aucun élève en cours en ${activeClass.name}`
-                        : `Aucun élève inscrit en ${activeClass.name}`
-                  }
-                />
-              ) : (
-                <table>
-                  <thead><tr><th>Élève</th><th>Identifiant</th><th>Voie</th><th className="table-actions-col">Actions</th></tr></thead>
-                  <tbody>
-                    {filteredRoster.map((item) => (
-                      <tr key={item.id}>
-                        <td>
-                          <div className="member-cell">
-                            <UserAvatar profile={item} size={28} radius={6} />
-                            <strong>{item.full_name}</strong>
-                          </div>
-                        </td>
-                        <td><span className="mono-id">{item.identifiant ?? identifierOf(item.email)}</span></td>
-                        <td>
-                          {item.track === 'renforcement' ? (
-                            <Badge tone="amber">En renforcement</Badge>
-                          ) : (
-                            <Badge tone="blue">En cours</Badge>
-                          )}
-                        </td>
-                        <td className="table-actions">
-                          <button className="btn btn-small" type="button" onClick={() => onEditPlacement(item)}>
-                            <ArrowLeftRight size={13} /> Classe / Voie
-                          </button>
-                          <button className="btn btn-small" type="button" onClick={() => onRename(item)}><Pencil size={13} /> Nom</button>
-                          <button className="btn btn-small" type="button" onClick={() => onChangePassword(item)}><Eye size={13} /> Voir mot de passe</button>
-                          <button className="btn btn-danger btn-small" type="button" onClick={() => setStudentToDelete(item)} aria-label={`Supprimer ${item.full_name}`}>
-                            <Trash2 size={13} />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
+            {trackRoster.length === 0 ? (
+              <EmptyState
+                icon={<IconAccountId size={24} />}
+                title={`Aucun élève en ${activeTrackLabel} en ${activeClass.name}`}
+              />
+            ) : (
+              <table>
+                <thead>
+                  <tr>
+                    <th>Élève</th>
+                    <th>Identifiant</th>
+                    <th>Type</th>
+                    <th className="table-actions-col">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {trackRoster.map((item) => (
+                    <tr key={item.id}>
+                      <td>
+                        <div className="member-cell">
+                          <UserAvatar profile={item} size={28} radius={6} />
+                          <strong>{item.full_name}</strong>
+                        </div>
+                      </td>
+                      <td>
+                        <span className="mono-id">{item.identifiant ?? identifierOf(item.email)}</span>
+                      </td>
+                      <td>
+                        {item.track === 'renforcement' ? (
+                          <Badge tone="amber">Avancé</Badge>
+                        ) : (
+                          <Badge tone="blue">Cours</Badge>
+                        )}
+                      </td>
+                      <td className="table-actions">
+                        <button className="btn btn-small" type="button" onClick={() => onEditPlacement(item)}>
+                          <ArrowLeftRight size={13} /> Classe / Voie
+                        </button>
+                        <button className="btn btn-small" type="button" onClick={() => onRename(item)}>
+                          <Pencil size={13} /> Nom
+                        </button>
+                        <button className="btn btn-small" type="button" onClick={() => onChangePassword(item)}>
+                          <Eye size={13} /> Voir mot de passe
+                        </button>
+                        <button
+                          className="btn btn-danger btn-small"
+                          type="button"
+                          onClick={() => setStudentToDelete(item)}
+                          aria-label={`Supprimer ${item.full_name}`}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
         </>
       )}
 
@@ -1698,15 +1893,73 @@ function ClassesScreen({
       )}
 
       <ConfirmDialog
-        open={classToDelete !== null}
-        title="Supprimer cette classe ?"
-        message={classToDelete ? `La classe ${classToDelete.name} sera supprimée définitivement.` : ''}
+        open={deleteStep?.stage === 'confirm'}
+        title="Voulez-vous supprimer ?"
+        message={
+          deleteStep
+            ? targetClassStudentCount > 0
+              ? `La classe « ${deleteStep.cls.name} » contient ${targetClassStudentCount} ${targetClassStudentCount > 1 ? 'élèves' : 'élève'}. En continuant, vous devrez confirmer avec votre mot de passe administrateur.`
+              : `La classe « ${deleteStep.cls.name} » sera supprimée de toute la plateforme. En continuant, vous devrez confirmer avec votre mot de passe administrateur.`
+            : ''
+        }
         confirmLabel="Supprimer"
+        cancelLabel="Annuler"
         danger
-        busy={deleteBusy}
-        onConfirm={() => void handleDeleteClass()}
-        onClose={() => setClassToDelete(null)}
+        onConfirm={() => {
+          if (!deleteStep) return;
+          setDeleteClassError(null);
+          setAdminPassword('');
+          setShowAdminPassword(false);
+          setDeleteStep({ cls: deleteStep.cls, stage: 'password' });
+        }}
+        onClose={closeClassDeleteStep}
       />
+
+      {deleteStep?.stage === 'password' && (
+        <Modal title="Confirmation requise" onClose={closeClassDeleteStep}>
+          <form onSubmit={(event) => void handleConfirmDeleteWithPassword(event)}>
+            <div className="class-delete-intro">
+              <span className="class-delete-intro-icon" aria-hidden="true">
+                <Lock size={16} />
+              </span>
+              <p>
+                Saisissez votre mot de passe administrateur pour supprimer définitivement la classe{' '}
+                <strong>{deleteStep.cls.name}</strong>.
+              </p>
+            </div>
+            <Field label="Mot de passe administrateur">
+              <div className="password-input-wrap">
+                <input
+                  required
+                  type={showAdminPassword ? 'text' : 'password'}
+                  value={adminPassword}
+                  onChange={(event) => setAdminPassword(event.target.value)}
+                  placeholder="••••••••"
+                  autoComplete="current-password"
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  className="password-toggle-btn"
+                  aria-label={showAdminPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                  onClick={() => setShowAdminPassword((v) => !v)}
+                >
+                  {showAdminPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
+            </Field>
+            {deleteClassError && <div className="form-error" role="alert">{deleteClassError}</div>}
+            <div className="modal-actions">
+              <button className="btn" type="button" onClick={closeClassDeleteStep} disabled={deleteBusy}>
+                Annuler
+              </button>
+              <button className="btn btn-danger" type="submit" disabled={deleteBusy}>
+                {deleteBusy ? 'Vérification…' : 'Supprimer'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
 
       <ConfirmDialog
         open={studentToDelete !== null}
@@ -1829,12 +2082,14 @@ function ClassGridPicker({
   selectedIds,
   onToggle,
   disabled = false,
+  trackFilter,
 }: {
   classes: ClassInfo[];
   students: Profile[];
   selectedIds: string[];
   onToggle: (classId: string) => void;
   disabled?: boolean;
+  trackFilter?: Track;
 }) {
   const groups = useMemo(() => {
     const map = new Map<number, ClassInfo[]>();
@@ -1864,6 +2119,13 @@ function ClassGridPicker({
               const clsStudents = students.filter((s) => s.class_id === cls.id);
               const cCount = clsStudents.filter((s) => s.track !== 'renforcement').length;
               const rCount = clsStudents.filter((s) => s.track === 'renforcement').length;
+              const subtitle = trackFilter === 'ecole'
+                ? `${cCount} élève${cCount > 1 ? 's' : ''} en cours`
+                : trackFilter === 'renforcement'
+                  ? `${rCount} élève${rCount > 1 ? 's' : ''} en renforcement`
+                  : clsStudents.length === 0
+                    ? 'Aucun élève'
+                    : `${cCount} en cours · ${rCount} renf.`;
               return (
                 <button
                   key={cls.id}
@@ -1876,11 +2138,7 @@ function ClassGridPicker({
                     <strong>{cls.name}</strong>
                     {isSelected && <Check size={15} />}
                   </div>
-                  <small>
-                    {clsStudents.length === 0
-                      ? 'Aucun élève'
-                      : `${cCount} en cours · ${rCount} renf.`}
-                  </small>
+                  <small>{subtitle}</small>
                 </button>
               );
             })}
@@ -2389,52 +2647,87 @@ function AssignClassesModal({ classes, students, teacher, onClose, onSaved }: {
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [activeTrack, setActiveTrack] = useState<Track>('ecole');
+  const [selectedEcole, setSelectedEcole] = useState<Set<string>>(new Set());
+  const [selectedReinf, setSelectedReinf] = useState<Set<string>>(new Set());
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     void (async () => {
-      const ids = await fetchTeacherAssignments(teacher.id);
-      setSelected(new Set(ids));
+      const details = await fetchTeacherAssignmentDetails(teacher.id);
+      const ecoleSet = new Set<string>();
+      const reinfSet = new Set<string>();
+      for (const item of details) {
+        if (item.track === 'renforcement') reinfSet.add(item.class_id);
+        else ecoleSet.add(item.class_id);
+      }
+      setSelectedEcole(ecoleSet);
+      setSelectedReinf(reinfSet);
+      if (ecoleSet.size === 0 && reinfSet.size > 0) {
+        setActiveTrack('renforcement');
+      }
       setLoaded(true);
     })();
   }, [teacher.id]);
 
-  const toggle = (id: string): void => {
+  const toggle = (classId: string): void => {
     if (busy) return;
-    setSelected((current) => {
+    const updateSet = activeTrack === 'ecole' ? setSelectedEcole : setSelectedReinf;
+    updateSet((current) => {
       const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (next.has(classId)) next.delete(classId);
+      else next.add(classId);
       return next;
     });
   };
 
-  const selectedNames = classes
-    .filter((c) => selected.has(c.id))
+  const selectedEcoleNames = classes
+    .filter((c) => selectedEcole.has(c.id))
+    .map((c) => c.name);
+  const selectedReinfNames = classes
+    .filter((c) => selectedReinf.has(c.id))
     .map((c) => c.name);
 
   const save = async (): Promise<void> => {
     setBusy(true);
     setError(null);
     try {
-      const existingIds = await fetchTeacherAssignments(teacher.id);
-      const previous = new Set(existingIds);
-      const toAdd = [...selected].filter((id) => !previous.has(id));
-      const toRemove = [...previous].filter((id) => !selected.has(id));
+      const existing = await fetchTeacherAssignmentDetails(teacher.id);
+      const existingById = new Map(existing.map((item) => [item.id, item]));
+
+      const desired: Array<{ docId: string; classId: string; track: Track }> = [
+        ...[...selectedEcole].map((classId) => ({
+          docId: `${teacher.id}_${classId}`,
+          classId,
+          track: 'ecole' as const,
+        })),
+        ...[...selectedReinf].map((classId) => ({
+          docId: `${teacher.id}_${classId}_renforcement`,
+          classId,
+          track: 'renforcement' as const,
+        })),
+      ];
+      const desiredIds = new Set(desired.map((d) => d.docId));
+
+      const toDelete = existing.filter((item) => !desiredIds.has(item.id));
+      const toWrite = desired.filter((item) => {
+        const prev = existingById.get(item.docId);
+        return !prev || !prev.hasExplicitTrack || prev.track !== item.track;
+      });
 
       await Promise.all([
-        ...toAdd.map((classId) =>
-          setDoc(doc(db, 'teacher_class_assignments', `${teacher.id}_${classId}`), {
+        ...toWrite.map((item) =>
+          setDoc(doc(db, 'teacher_class_assignments', item.docId), {
             teacher_id: teacher.id,
-            class_id: classId,
+            class_id: item.classId,
+            track: item.track,
             created_at: serverTimestamp(),
           }),
         ),
-        ...toRemove.map((classId) =>
-          deleteDoc(doc(db, 'teacher_class_assignments', `${teacher.id}_${classId}`)),
+        ...toDelete.map((item) =>
+          deleteDoc(doc(db, 'teacher_class_assignments', item.id)),
         ),
       ]);
       onSaved();
@@ -2445,26 +2738,85 @@ function AssignClassesModal({ classes, students, teacher, onClose, onSaved }: {
     }
   };
 
+  const activeIds = activeTrack === 'ecole' ? [...selectedEcole] : [...selectedReinf];
+
   return (
     <Modal title={`Affilier une classe · ${teacher.full_name}`} wide onClose={onClose}>
       {!loaded ? (
         <p className="muted">Chargement…</p>
       ) : (
         <>
-          <ClassGridPicker
-            classes={classes}
-            students={students}
-            selectedIds={[...selected]}
-            onToggle={toggle}
-            disabled={busy}
-          />
-          <div className="selection-summary">
-            <span>
-              {selectedNames.length > 0
-                ? `${teacher.full_name} sera professeur de :`
-                : `Aucune classe affiliée à ${teacher.full_name}`}
-            </span>
-            {selectedNames.length > 0 && <strong>{selectedNames.join(', ')}</strong>}
+          <Field label="Type d’affiliation">
+            <div className="track-choice-grid" role="tablist" aria-label="Type d’affiliation">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTrack === 'ecole'}
+                className={activeTrack === 'ecole' ? 'track-choice-card on' : 'track-choice-card'}
+                onClick={() => setActiveTrack('ecole')}
+                disabled={busy}
+              >
+                <div className="track-choice-top">
+                  <strong>Cours</strong>
+                  {activeTrack === 'ecole' && <Check size={15} />}
+                </div>
+                <small>
+                  {selectedEcoleNames.length === 0
+                    ? 'Aucune classe'
+                    : `${selectedEcoleNames.length} classe${selectedEcoleNames.length > 1 ? 's' : ''}`}
+                </small>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTrack === 'renforcement'}
+                className={activeTrack === 'renforcement' ? 'track-choice-card on' : 'track-choice-card'}
+                onClick={() => setActiveTrack('renforcement')}
+                disabled={busy}
+              >
+                <div className="track-choice-top">
+                  <strong>Renforcement</strong>
+                  {activeTrack === 'renforcement' && <Check size={15} />}
+                </div>
+                <small>
+                  {selectedReinfNames.length === 0
+                    ? 'Aucune classe'
+                    : `${selectedReinfNames.length} classe${selectedReinfNames.length > 1 ? 's' : ''}`}
+                </small>
+              </button>
+            </div>
+          </Field>
+
+          <Field label={activeTrack === 'ecole' ? 'Classes · Cours' : 'Classes · Renforcement'}>
+            <ClassGridPicker
+              classes={classes}
+              students={students}
+              selectedIds={activeIds}
+              onToggle={toggle}
+              disabled={busy}
+              trackFilter={activeTrack}
+            />
+          </Field>
+
+          <div className="selection-summary selection-summary-stack">
+            {selectedEcoleNames.length === 0 && selectedReinfNames.length === 0 ? (
+              <span>Aucune classe affiliée à {teacher.full_name}</span>
+            ) : (
+              <>
+                {selectedEcoleNames.length > 0 && (
+                  <div className="selection-summary-line">
+                    <span>Cours :</span>
+                    <strong>{selectedEcoleNames.join(', ')}</strong>
+                  </div>
+                )}
+                {selectedReinfNames.length > 0 && (
+                  <div className="selection-summary-line">
+                    <span>Renforcement :</span>
+                    <strong>{selectedReinfNames.join(', ')}</strong>
+                  </div>
+                )}
+              </>
+            )}
           </div>
         </>
       )}
@@ -2545,7 +2897,9 @@ function AdminAnnouncements({ announcements, authorId, onCreated, onDelete }: {
               <p>{item.body}</p>
               <div className="card-actions">
                 <span />
-                <button className="btn btn-danger btn-small" type="button" onClick={() => setToDelete(item)}>Supprimer</button>
+                {item.author_id === authorId && (
+                  <button className="btn btn-danger btn-small" type="button" onClick={() => setToDelete(item)}>Supprimer</button>
+                )}
               </div>
             </article>
           ))}

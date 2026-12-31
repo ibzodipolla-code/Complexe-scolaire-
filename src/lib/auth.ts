@@ -206,8 +206,10 @@ export async function isIdentifierTaken(identifiant: string): Promise<boolean> {
 
 export async function ensureInitialSchoolData(): Promise<void> {
   try {
+    const appSettingsRef = doc(db, 'app_settings', '1');
+    const appSettingsSnap = await getDoc(appSettingsRef);
     const classesSnap = await getDocs(query(collection(db, 'classes'), where('level', '>=', 0), limit(1)));
-    if (classesSnap.empty) {
+    if (classesSnap.empty && !appSettingsSnap.exists()) {
       await Promise.all(
         DEFAULT_CLASSES.map((cls) =>
           setDoc(doc(db, 'classes', cls.id), {
@@ -218,8 +220,6 @@ export async function ensureInitialSchoolData(): Promise<void> {
         ),
       );
     }
-    const appSettingsRef = doc(db, 'app_settings', '1');
-    const appSettingsSnap = await getDoc(appSettingsRef);
     if (!appSettingsSnap.exists()) {
       await setDoc(appSettingsRef, {
         max_note_length: 500,
@@ -516,6 +516,30 @@ export async function updateOwnAvatar(
 export async function changePassword(newPassword: string): Promise<string | null> {
   if (!currentProfile) return 'Session expirée.';
   return setAccountPassword(currentProfile, newPassword, { actor: 'self' });
+}
+
+export async function verifyAdminPassword(password: string): Promise<{ ok: boolean; error: string | null }> {
+  if (!currentProfile || currentProfile.role !== 'admin') {
+    return { ok: false, error: 'Action réservée à l’administration.' };
+  }
+  if (!password) {
+    return { ok: false, error: 'Saisissez votre code administrateur.' };
+  }
+  try {
+    const credSnap = await getDoc(doc(db, 'auth_credentials', 'admin'));
+    if (!credSnap.exists()) {
+      return { ok: false, error: 'Compte administrateur introuvable.' };
+    }
+    const cred = credSnap.data() as Record<string, unknown>;
+    const salt = String(cred.password_salt ?? '');
+    const storedHash = String(cred.password_hash ?? '');
+    if (!salt || !storedHash || !constantTimeEqual(hashPassword(password, salt), storedHash)) {
+      return { ok: false, error: 'Code administrateur incorrect.' };
+    }
+    return { ok: true, error: null };
+  } catch {
+    return { ok: false, error: 'Vérification impossible. Réessayez.' };
+  }
 }
 
 export async function signOut(): Promise<void> {

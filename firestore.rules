@@ -119,9 +119,10 @@ service cloud.firestore {
 
     function isValidAssignment(data) {
       return data.keys().hasAll(['teacher_id', 'class_id', 'created_at'])
-        && data.keys().hasOnly(['teacher_id', 'class_id', 'created_at'])
+        && data.keys().hasOnly(['teacher_id', 'class_id', 'track', 'created_at'])
         && isValidId(data.teacher_id)
         && isValidId(data.class_id)
+        && (!('track' in data) || data.track in ['ecole', 'renforcement'])
         && data.created_at is timestamp;
     }
 

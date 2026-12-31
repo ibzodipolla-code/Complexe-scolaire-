@@ -194,16 +194,23 @@ describe('UX & Authorization Safeguards', () => {
     assert.match(adminSrc, /Toutes les classes/);
   });
 
-  it('restricts photo deletion to admin in GalleryAdmin and Messenger', () => {
+  it('restricts photo deletion to admin in GalleryAdmin and restricts message deletion strictly to author', () => {
     const adminSrc = readFileSync(resolve(process.cwd(), 'src/AdminApp.tsx'), 'utf8');
     assert.match(adminSrc, /canDelete=\{profile\.role === 'admin'\}/);
     assert.match(adminSrc, /if \(!canDelete\) return;/);
+    assert.match(adminSrc, /item\.author_id === authorId/);
 
     const msgrSrc = readFileSync(resolve(process.cwd(), 'src/Messenger.tsx'), 'utf8');
-    assert.match(msgrSrc, /if \(isImageMessage\(msg\)\) return profile\.role === 'admin';/);
+    assert.match(msgrSrc, /const canDeleteMessage = \(msg: ChatMessage\): boolean => \{\s*return msg\.from === profile\.id;\s*\};/);
+    assert.match(msgrSrc, /const canDeleteForEveryone = \(msg: ChatMessage\): boolean => \{\s*return msg\.from === profile\.id;\s*\};/);
+    assert.doesNotMatch(msgrSrc, /msg\.from === profile\.id \|\| profile\.role === 'admin'/);
     assert.match(msgrSrc, /Supprimer pour tout le monde/);
     assert.match(msgrSrc, /Supprimer pour moi/);
     assert.doesNotMatch(msgrSrc, /bubble-delete-btn/);
+
+    const teacherSrc = readFileSync(resolve(process.cwd(), 'src/TeacherApp.tsx'), 'utf8');
+    assert.match(teacherSrc, /item\.author_id === currentUserId/);
+    assert.match(teacherSrc, /item\.teacher_id === currentUserId/);
   });
 
   it('pins mobile Messenger composer at the bottom without iOS auto-zoom', () => {
@@ -300,6 +307,42 @@ describe('UX & Authorization Safeguards', () => {
     const teacherSrc = readFileSync(resolve(process.cwd(), 'src/TeacherApp.tsx'), 'utf8');
     assert.match(teacherSrc, /classes=\{availableClasses\}/);
   });
+
+  it('splits teacher affiliation, moves two-step class deletion to Classes menu, and uses independent Cours/Avancé panels', () => {
+    const adminSrc = readFileSync(resolve(process.cwd(), 'src/AdminApp.tsx'), 'utf8');
+    assert.doesNotMatch(adminSrc, /Retirer renforcement/);
+    assert.doesNotMatch(adminSrc, /Autoriser renforcement/);
+    assert.match(adminSrc, /Type d’affiliation/);
+    assert.match(adminSrc, /Classes · Cours/);
+    assert.match(adminSrc, /Classes · Renforcement/);
+    assert.match(adminSrc, /_renforcement/);
+    assert.match(adminSrc, /subscribeClasses/);
+    assert.match(adminSrc, /deleteClassFromDb/);
+    assert.match(adminSrc, /verifyAdminPassword/);
+    assert.match(adminSrc, /Voulez-vous supprimer \?/);
+    assert.match(adminSrc, /Mot de passe administrateur/);
+    assert.match(adminSrc, /MoreHorizontal/);
+    assert.match(adminSrc, /class-track-panel-grid/);
+    assert.match(adminSrc, /class-row-card/);
+    assert.match(adminSrc, /Avancé/);
+
+    const settingsSrc = readFileSync(resolve(process.cwd(), 'src/SettingsScreen.tsx'), 'utf8');
+    assert.doesNotMatch(settingsSrc, /deleteClassFromDb/);
+    assert.doesNotMatch(settingsSrc, /verifyAdminPassword/);
+    assert.doesNotMatch(settingsSrc, /Suppression des classes/);
+
+    const authSrc = readFileSync(resolve(process.cwd(), 'src/lib/auth.ts'), 'utf8');
+    assert.match(authSrc, /export async function verifyAdminPassword/);
+
+    const rules = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    assert.match(rules, /isValidAssignment[\s\S]*track in \['ecole', 'renforcement'\]/);
+
+    const publicSrc = readFileSync(resolve(process.cwd(), 'src/PublicSite.tsx'), 'utf8');
+    assert.match(publicSrc, /subscribeClasses/);
+    assert.doesNotMatch(publicSrc, /const LEVELS = \[/);
+
+    const teacherSrc = readFileSync(resolve(process.cwd(), 'src/TeacherApp.tsx'), 'utf8');
+    assert.match(teacherSrc, /subscribeClasses/);
+    assert.match(teacherSrc, /fetchTeacherAssignmentDetails/);
+  });
 });
-
-

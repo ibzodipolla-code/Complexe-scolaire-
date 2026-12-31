@@ -13,7 +13,7 @@ import { analyzeSubmissionText, computeCohortMatches, type CohortMatch, type Det
 import { downloadClassRosterPdf } from '@/lib/classPdf';
 import { db, FIRESTORE_EPOCH, handleFirestoreError, OperationType, timestampToIso } from '@/lib/firebase';
 import { createSchoolFileUrl, isSafeMediaUrl, removeSchoolFile, sanitizeDownloadName, uploadSchoolFile, type SchoolFileCategory } from '@/lib/storage';
-import { fetchProfilesOfStudents, fetchTeacherAssignments } from '@/lib/school';
+import { fetchProfilesOfStudents, fetchTeacherAssignmentDetails, subscribeClasses } from '@/lib/school';
 import { extractTextFromStoredAttachment } from '@/lib/submissionText';
 import {
   formatDate,
@@ -97,9 +97,9 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
 
   const loadAll = useCallback(async (): Promise<void> => {
     try {
-      const [clsSnap, myIds, crsSnap, pracSnap, exSnap, evalSnap, sbsSnap, vidSnap, annSnap] = await Promise.all([
+      const [clsSnap, myAssignments, crsSnap, pracSnap, exSnap, evalSnap, sbsSnap, vidSnap, annSnap] = await Promise.all([
         getDocs(query(collection(db, 'classes'), where('level', '>=', 0), limit(50))),
-        fetchTeacherAssignments(profile.id),
+        fetchTeacherAssignmentDetails(profile.id),
         getDocs(query(collection(db, 'courses'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(100))),
         getDocs(query(collection(db, 'practice_exercises'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(100))),
         getDocs(query(collection(db, 'exercises'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(100))),
@@ -118,8 +118,24 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
           }))
           .sort((a, b) => b.level - a.level || a.name.localeCompare(b.name, 'fr')),
       );
+      const myIds = [...new Set(myAssignments.map((item) => item.class_id))];
       setMyClassIds(myIds);
-      const assignedStudents = myIds.length > 0 ? await fetchProfilesOfStudents(myIds) : [];
+      const rawStudents = myIds.length > 0 ? await fetchProfilesOfStudents(myIds) : [];
+      const tracksByClass = new Map<string, { ecole: boolean; renforcement: boolean; legacy: boolean }>();
+      for (const item of myAssignments) {
+        const entry = tracksByClass.get(item.class_id) ?? { ecole: false, renforcement: false, legacy: false };
+        if (!item.hasExplicitTrack) entry.legacy = true;
+        else if (item.track === 'renforcement') entry.renforcement = true;
+        else entry.ecole = true;
+        tracksByClass.set(item.class_id, entry);
+      }
+      const assignedStudents = rawStudents.filter((st) => {
+        if (!st.class_id) return false;
+        const allowed = tracksByClass.get(st.class_id);
+        if (!allowed) return false;
+        if (allowed.legacy) return true;
+        return st.track === 'renforcement' ? allowed.renforcement : allowed.ecole;
+      });
       setStudents(assignedStudents);
 
       setCourses(
@@ -247,6 +263,9 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
 
   useEffect(() => {
     void loadAll();
+    return subscribeClasses((nextClasses) => {
+      setClasses(nextClasses);
+    });
   }, [loadAll]);
 
   if (loading) return <div className="boot">Chargement de l’espace professeur…</div>;
@@ -274,9 +293,10 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
 
   const deleteCourse = async (id: string): Promise<void> => {
     const item = courses.find((entry) => entry.id === id);
+    if (!item || item.teacher_id !== profile.id) return;
     try {
       await deleteDoc(doc(db, 'courses', id));
-      if (item?.attachment_url && !item.attachment_url.startsWith('http')) await removeSchoolFile(item.attachment_url);
+      if (item.attachment_url && !item.attachment_url.startsWith('http')) await removeSchoolFile(item.attachment_url);
       setCourses((current) => current.filter((entry) => entry.id !== id));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `courses/${id}`);
@@ -285,9 +305,10 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
 
   const deletePracticeExercise = async (id: string): Promise<void> => {
     const item = practiceExercises.find((entry) => entry.id === id);
+    if (!item || item.teacher_id !== profile.id) return;
     try {
       await deleteDoc(doc(db, 'practice_exercises', id));
-      if (item?.attachment_url && !item.attachment_url.startsWith('http')) await removeSchoolFile(item.attachment_url);
+      if (item.attachment_url && !item.attachment_url.startsWith('http')) await removeSchoolFile(item.attachment_url);
       setPracticeExercises((current) => current.filter((entry) => entry.id !== id));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `practice_exercises/${id}`);
@@ -296,9 +317,10 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
 
   const deleteExercise = async (id: string): Promise<void> => {
     const exercise = exercises.find((item) => item.id === id);
+    if (!exercise || exercise.teacher_id !== profile.id) return;
     try {
       await deleteDoc(doc(db, 'exercises', id));
-      if (exercise?.attachment_url && !exercise.attachment_url.startsWith('http')) await removeSchoolFile(exercise.attachment_url);
+      if (exercise.attachment_url && !exercise.attachment_url.startsWith('http')) await removeSchoolFile(exercise.attachment_url);
       setExercises((current) => current.filter((item) => item.id !== id));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `exercises/${id}`);
@@ -307,9 +329,10 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
 
   const deleteEvaluation = async (id: string): Promise<void> => {
     const item = evaluations.find((entry) => entry.id === id);
+    if (!item || item.teacher_id !== profile.id) return;
     try {
       await deleteDoc(doc(db, 'evaluations', id));
-      if (item?.attachment_url && !item.attachment_url.startsWith('http')) await removeSchoolFile(item.attachment_url);
+      if (item.attachment_url && !item.attachment_url.startsWith('http')) await removeSchoolFile(item.attachment_url);
       setEvaluations((current) => current.filter((entry) => entry.id !== id));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `evaluations/${id}`);
@@ -318,9 +341,10 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
 
   const deleteVideo = async (id: string): Promise<void> => {
     const video = videos.find((item) => item.id === id);
+    if (!video || video.teacher_id !== profile.id) return;
     try {
       await deleteDoc(doc(db, 'videos', id));
-      if (video?.url && !video.url.startsWith('http')) await removeSchoolFile(video.url);
+      if (video.url && !video.url.startsWith('http')) await removeSchoolFile(video.url);
       setVideos((current) => current.filter((item) => item.id !== id));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `videos/${id}`);
@@ -328,6 +352,8 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
   };
 
   const deleteAnnouncement = async (id: string): Promise<void> => {
+    const announcement = announcements.find((item) => item.id === id);
+    if (!announcement || announcement.author_id !== profile.id) return;
     try {
       await deleteDoc(doc(db, 'announcements', id));
       setAnnouncements((current) => current.filter((item) => item.id !== id));
@@ -406,6 +432,7 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
         deleteMessage="Suppression définitive du cours et de son fichier."
         items={courses}
         classes={availableClasses}
+        currentUserId={profile.id}
         classNameOf={classNameOf}
         onNew={() => setShowCourseForm(true)}
         onDelete={deleteCourse}
@@ -423,6 +450,7 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
         deleteMessage="Suppression définitive de l’exercice et de son fichier."
         items={practiceExercises}
         classes={availableClasses}
+        currentUserId={profile.id}
         classNameOf={classNameOf}
         onNew={() => setShowPracticeForm(true)}
         onDelete={deletePracticeExercise}
@@ -430,20 +458,21 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
       />
     ),
     students: <StudentsScreen students={students} myClasses={myClassInfos} classNameOf={classNameOf} />,
-    exercises: <ExercisesScreen exercises={exercises} classNameOf={classNameOf} onNew={() => setShowExerciseForm(true)} onDelete={deleteExercise} onOpenFile={openFile} />,
+    exercises: <ExercisesScreen exercises={exercises} currentUserId={profile.id} classNameOf={classNameOf} onNew={() => setShowExerciseForm(true)} onDelete={deleteExercise} onOpenFile={openFile} />,
     submissions: <SubmissionsScreen submissions={submissions} studentMap={studentMap} exercises={exercises} onReview={setReviewing} onOpenFile={openFile} />,
     evaluations: (
       <EvaluationsScreen
         evaluations={evaluations}
         classes={availableClasses}
+        currentUserId={profile.id}
         classNameOf={classNameOf}
         onNew={() => setShowEvaluationForm(true)}
         onDelete={deleteEvaluation}
         onOpenFile={openFile}
       />
     ),
-    videos: <VideosScreen videos={videos} classNameOf={classNameOf} onNew={() => setShowVideoForm(true)} onDelete={deleteVideo} onOpenFile={openFile} />,
-    announcements: <AnnouncementsScreen announcements={announcements} onNew={() => setShowAnnouncementForm(true)} onDelete={deleteAnnouncement} />,
+    videos: <VideosScreen videos={videos} currentUserId={profile.id} classNameOf={classNameOf} onNew={() => setShowVideoForm(true)} onDelete={deleteVideo} onOpenFile={openFile} />,
+    announcements: <AnnouncementsScreen announcements={announcements} currentUserId={profile.id} onNew={() => setShowAnnouncementForm(true)} onDelete={deleteAnnouncement} />,
   };
 
   if (active === 'settings') {
@@ -814,6 +843,7 @@ function OpenResourcesScreen({
   deleteMessage,
   items,
   classes,
+  currentUserId,
   classNameOf,
   onNew,
   onDelete,
@@ -828,6 +858,7 @@ function OpenResourcesScreen({
   deleteMessage: string;
   items: (CourseItem | PracticeExercise)[];
   classes: ClassInfo[];
+  currentUserId: string;
   classNameOf: (id: string | null) => string;
   onNew: () => void;
   onDelete: (id: string) => void;
@@ -915,9 +946,11 @@ function OpenResourcesScreen({
                     Document joint <ExternalLink size={13} />
                   </button>
                 ) : <span />}
-                <button className="btn btn-danger btn-small" type="button" onClick={() => setPendingDelete(item)}>
-                  Supprimer
-                </button>
+                {item.teacher_id === currentUserId && (
+                  <button className="btn btn-danger btn-small" type="button" onClick={() => setPendingDelete(item)}>
+                    Supprimer
+                  </button>
+                )}
               </div>
             </article>
           ))}
@@ -943,6 +976,7 @@ function OpenResourcesScreen({
 function EvaluationsScreen({
   evaluations,
   classes,
+  currentUserId,
   classNameOf,
   onNew,
   onDelete,
@@ -950,6 +984,7 @@ function EvaluationsScreen({
 }: {
   evaluations: EvaluationItem[];
   classes: ClassInfo[];
+  currentUserId: string;
   classNameOf: (id: string | null) => string;
   onNew: () => void;
   onDelete: (id: string) => void;
@@ -1058,9 +1093,11 @@ function EvaluationsScreen({
                     Sujet joint <ExternalLink size={13} />
                   </button>
                 ) : <span />}
-                <button className="btn btn-danger btn-small" type="button" onClick={() => setPendingDelete(item)}>
-                  Supprimer
-                </button>
+                {item.teacher_id === currentUserId && (
+                  <button className="btn btn-danger btn-small" type="button" onClick={() => setPendingDelete(item)}>
+                    Supprimer
+                  </button>
+                )}
               </div>
             </article>
           ))}
@@ -1085,12 +1122,14 @@ function EvaluationsScreen({
 
 function ExercisesScreen({
   exercises,
+  currentUserId,
   classNameOf,
   onNew,
   onDelete,
   onOpenFile,
 }: {
   exercises: Exercise[];
+  currentUserId: string;
   classNameOf: (id: string | null) => string;
   onNew: () => void;
   onDelete: (id: string) => void;
@@ -1125,7 +1164,9 @@ function ExercisesScreen({
                     Document joint <ExternalLink size={13} />
                   </button>
                 ) : <span />}
-                <button className="btn btn-danger btn-small" type="button" onClick={() => setPendingDelete(item)}>Supprimer</button>
+                {item.teacher_id === currentUserId && (
+                  <button className="btn btn-danger btn-small" type="button" onClick={() => setPendingDelete(item)}>Supprimer</button>
+                )}
               </div>
             </article>
           ))}
@@ -1282,12 +1323,14 @@ function SubmissionsScreen({
 
 function VideosScreen({
   videos,
+  currentUserId,
   classNameOf,
   onNew,
   onDelete,
   onOpenFile,
 }: {
   videos: VideoItem[];
+  currentUserId: string;
   classNameOf: (id: string | null) => string;
   onNew: () => void;
   onDelete: (id: string) => void;
@@ -1313,7 +1356,9 @@ function VideosScreen({
               {item.description && <p>{item.description}</p>}
               <div className="card-actions">
                 <button className="btn btn-small" type="button" onClick={() => onOpenFile(item.url)}>Ouvrir</button>
-                <button className="btn btn-danger btn-small" type="button" onClick={() => setPendingDelete(item)}>Supprimer</button>
+                {item.teacher_id === currentUserId && (
+                  <button className="btn btn-danger btn-small" type="button" onClick={() => setPendingDelete(item)}>Supprimer</button>
+                )}
               </div>
             </article>
           ))}
@@ -1334,10 +1379,12 @@ function VideosScreen({
 
 function AnnouncementsScreen({
   announcements,
+  currentUserId,
   onNew,
   onDelete,
 }: {
   announcements: Announcement[];
+  currentUserId: string;
   onNew: () => void;
   onDelete: (id: string) => void;
 }) {
@@ -1359,7 +1406,9 @@ function AnnouncementsScreen({
               <p>{item.body}</p>
               <div className="card-actions">
                 <span />
-                <button className="btn btn-danger btn-small" type="button" onClick={() => setPendingDelete(item)}>Supprimer</button>
+                {item.author_id === currentUserId && (
+                  <button className="btn btn-danger btn-small" type="button" onClick={() => setPendingDelete(item)}>Supprimer</button>
+                )}
               </div>
             </article>
           ))}

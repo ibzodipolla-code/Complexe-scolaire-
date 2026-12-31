@@ -253,13 +253,11 @@ export default function Messenger({
   };
 
   const canDeleteMessage = (msg: ChatMessage): boolean => {
-    if (isImageMessage(msg)) return profile.role === 'admin';
-    return true;
+    return msg.from === profile.id;
   };
 
   const canDeleteForEveryone = (msg: ChatMessage): boolean => {
-    if (isImageMessage(msg)) return profile.role === 'admin';
-    return msg.from === profile.id || profile.role === 'admin';
+    return msg.from === profile.id;
   };
 
   const copyMessage = async (msg: ChatMessage): Promise<void> => {
@@ -282,8 +280,7 @@ export default function Messenger({
 
   const confirmDeleteForMe = (): void => {
     const target = messageToDelete;
-    if (!target) return;
-    if (!canDeleteMessage(target)) {
+    if (!target || target.from !== profile.id || !canDeleteMessage(target)) {
       setMessageToDelete(null);
       return;
     }
@@ -295,8 +292,7 @@ export default function Messenger({
 
   const confirmDeleteForEveryone = async (): Promise<void> => {
     const target = messageToDelete;
-    if (!target) return;
-    if (!canDeleteForEveryone(target)) {
+    if (!target || target.from !== profile.id || !canDeleteForEveryone(target)) {
       setMessageToDelete(null);
       return;
     }

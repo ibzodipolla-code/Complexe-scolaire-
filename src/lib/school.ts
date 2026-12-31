@@ -6,6 +6,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -37,21 +38,71 @@ export type TrashEntry = {
 };
 
 
+export type TeacherAssignment = {
+  id: string;
+  teacher_id: string;
+  class_id: string;
+  track: 'ecole' | 'renforcement';
+  hasExplicitTrack: boolean;
+};
+
 /* ---------- Lectures ---------- */
 
-export async function fetchTeacherAssignments(teacherId: string): Promise<string[]> {
+export function subscribeClasses(
+  onData: (classes: ClassInfo[]) => void,
+  onError?: (error: unknown) => void,
+): () => void {
+  const q = query(collection(db, 'classes'), where('level', '>=', 0), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({
+          id: d.id,
+          name: String(d.data().name ?? ''),
+          level: Number(d.data().level ?? 0),
+        }))
+        .filter((c) => c.name.trim().length > 0)
+        .sort((a, b) => b.level - a.level || a.name.localeCompare(b.name, 'fr'));
+      onData(list);
+    },
+    (error) => {
+      if (onError) onError(error);
+    },
+  );
+}
+
+export async function fetchTeacherAssignmentDetails(teacherId: string): Promise<TeacherAssignment[]> {
   try {
     const snap = await getDocs(
       query(
         collection(db, 'teacher_class_assignments'),
         where('teacher_id', '==', teacherId),
-        limit(50),
+        limit(100),
       ),
     );
-    return snap.docs.map((d) => String(d.data().class_id ?? '')).filter(Boolean);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        const rawTrack = data.track;
+        const hasExplicitTrack = rawTrack === 'ecole' || rawTrack === 'renforcement';
+        return {
+          id: d.id,
+          teacher_id: String(data.teacher_id ?? teacherId),
+          class_id: String(data.class_id ?? ''),
+          track: (rawTrack === 'renforcement' ? 'renforcement' : 'ecole') as 'ecole' | 'renforcement',
+          hasExplicitTrack,
+        };
+      })
+      .filter((item) => Boolean(item.class_id));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'teacher_class_assignments');
   }
+}
+
+export async function fetchTeacherAssignments(teacherId: string): Promise<string[]> {
+  const details = await fetchTeacherAssignmentDetails(teacherId);
+  return [...new Set(details.map((item) => item.class_id))];
 }
 
 export async function fetchGalleryPublic(): Promise<GalleryItem[]> {
@@ -350,7 +401,15 @@ export async function createSubjectInDb(name: string): Promise<Subject> {
 }
 
 export async function createClassInDb(name: string, level: number): Promise<ClassInfo> {
-  const cleanName = name.trim();
+  const cleanName = name.trim().replace(/\s+/g, ' ');
+  const existingSnap = await getDocs(query(collection(db, 'classes'), where('level', '>=', 0), limit(50)));
+  const duplicate = existingSnap.docs.find(
+    (d) => String(d.data().name ?? '').trim().toLowerCase() === cleanName.toLowerCase(),
+  );
+  if (duplicate) {
+    throw new Error('Une classe portant ce nom existe déjà.');
+  }
+
   const slugBase = cleanName
     .toLowerCase()
     .normalize('NFD')
@@ -370,12 +429,18 @@ export async function createClassInDb(name: string, level: number): Promise<Clas
 }
 
 export async function deleteClassFromDb(classId: string): Promise<void> {
-  const assignSnap = await getDocs(
-    query(collection(db, 'teacher_class_assignments'), where('class_id', '==', classId), limit(50)),
-  );
+  const [assignSnap, studentsSnap] = await Promise.all([
+    getDocs(query(collection(db, 'teacher_class_assignments'), where('class_id', '==', classId), limit(100))),
+    getDocs(query(collection(db, 'profiles'), where('role', '==', 'student'), limit(250))),
+  ]);
   const batch = writeBatch(db);
   for (const d of assignSnap.docs) {
     batch.delete(d.ref);
+  }
+  for (const s of studentsSnap.docs) {
+    if (s.data().class_id === classId) {
+      batch.update(s.ref, { class_id: null, updated_at: serverTimestamp() });
+    }
   }
   batch.delete(doc(db, 'classes', classId));
   await batch.commit();

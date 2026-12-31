@@ -7,6 +7,8 @@ import {
   IconPhotoStack,
   IconPinPhone,
 } from '@/icons';
+import { subscribeClasses } from '@/lib/school';
+import type { ClassInfo } from '@/types';
 import './public.css';
 
 const heroImage = '/1797890138954.jpg';
@@ -18,7 +20,12 @@ const PAGES: Array<{ to: string; label: string; Icon: ComponentType<{ size?: num
   { to: '/contact', label: 'Contact', Icon: IconPinPhone },
 ];
 
-const LEVELS = ['Seconde S', 'Première S1', 'Première S2', 'Terminale S1', 'Terminale S2'];
+function levelLabel(level: number): string {
+  if (level === 2) return 'Seconde · Série S';
+  if (level === 1) return 'Première · Série S';
+  if (level === 0) return 'Terminale · Série S';
+  return 'Série S';
+}
 
 export function PublicLayout({ onSignIn, children }: { onSignIn: () => void; children: ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -153,7 +160,7 @@ export function PublicLayout({ onSignIn, children }: { onSignIn: () => void; chi
               </div>
             </div>
             <p>
-              Lycée privé à Mbour. Classes de la Seconde S à la Terminale S2,
+              Lycée privé à Mbour. Classes de la Seconde S à la Terminale S,
               préparation au baccalauréat série S.
             </p>
             <p className="pv-footer-place">
@@ -195,6 +202,15 @@ export function PublicLayout({ onSignIn, children }: { onSignIn: () => void; chi
 }
 
 export default function PublicSite({ onSignIn }: { onSignIn: () => void }) {
+  const [classes, setClasses] = useState<ClassInfo[] | null>(null);
+
+  useEffect(() => {
+    return subscribeClasses(
+      (list) => setClasses(list),
+      () => setClasses([]),
+    );
+  }, []);
+
   return (
     <PublicLayout onSignIn={onSignIn}>
       <main className="pv-main" id="contenu">
@@ -206,9 +222,9 @@ export default function PublicSite({ onSignIn }: { onSignIn: () => void }) {
           <div className="pv-container pv-hero-inner">
             <h1 className="pv-title">Un lycée privé scientifique à Mbour</h1>
             <p className="pv-lead">
-              Le CSSE Sada Tamimou Wane prépare au baccalauréat série S en cinq
-              niveaux, de la Seconde S à la Terminale S2. Les effectifs par classe
-              sont contenus et les professeurs suivent leurs classes toute l’année.
+              Le CSSE Sada Tamimou Wane prépare au baccalauréat série S, de la
+              Seconde S à la Terminale S. Les effectifs par classe sont contenus
+              et les professeurs suivent leurs classes toute l’année.
             </p>
             <div className="pv-hero-actions">
               <a className="pv-btn pv-btn--gold" href="#formations">Nos classes</a>
@@ -225,7 +241,7 @@ export default function PublicSite({ onSignIn }: { onSignIn: () => void }) {
                 <h2 className="pv-h2">L’établissement</h2>
                 <p>
                   Le CSSE Sada Tamimou Wane est un lycée privé de Mbour. Il accueille
-                  uniquement des classes scientifiques, de la Seconde S à la Terminale S2.
+                  uniquement des classes scientifiques, de la Seconde S à la Terminale S.
                 </p>
                 <p>
                   Les effectifs sont contenus. Les professeurs suivent leurs classes sur
@@ -235,7 +251,11 @@ export default function PublicSite({ onSignIn }: { onSignIn: () => void }) {
               <div className="pv-facts">
                 <h3>En bref</h3>
                 <ul>
-                  <li>Cinq niveaux, de la Seconde S à la Terminale S2.</li>
+                  <li>
+                    {classes && classes.length > 0
+                      ? `${classes.length} classe${classes.length > 1 ? 's' : ''} scientifique${classes.length > 1 ? 's' : ''} de la Seconde S à la Terminale S.`
+                      : 'Classes scientifiques de la Seconde S à la Terminale S.'}
+                  </li>
                   <li>Effectifs contenus par classe.</li>
                   <li>L’année scolaire se déroule sans interruption.</li>
                   <li>Préparation au baccalauréat série S.</li>
@@ -245,21 +265,27 @@ export default function PublicSite({ onSignIn }: { onSignIn: () => void }) {
           </div>
         </section>
 
-        {/* Les classes, sur fond bleu institutionnel plat. */}
+        {/* Les classes, synchronisées en temps réel depuis la base de données. */}
         <section className="pv-section pv-section--navy" id="formations">
           <div className="pv-container">
             <h2 className="pv-h2">Nos classes</h2>
             <p className="pv-section-sub">
-              Cinq niveaux préparent au baccalauréat série S.
+              {classes === null
+                ? 'Chargement des classes…'
+                : classes.length > 0
+                  ? `${classes.length} classe${classes.length > 1 ? 's' : ''} préparent au baccalauréat série S.`
+                  : 'Aucune classe publiée pour le moment.'}
             </p>
-            <ol className="pv-level-list">
-              {LEVELS.map((name) => (
-                <li className="pv-level-row" key={name}>
-                  <strong>{name}</strong>
-                  <span className="pv-level-note">Série S</span>
-                </li>
-              ))}
-            </ol>
+            {classes && classes.length > 0 ? (
+              <ol className="pv-level-list">
+                {classes.map((cls) => (
+                  <li className="pv-level-row" key={cls.id}>
+                    <strong>{cls.name}</strong>
+                    <span className="pv-level-note">{levelLabel(cls.level)}</span>
+                  </li>
+                ))}
+              </ol>
+            ) : null}
           </div>
         </section>
 
