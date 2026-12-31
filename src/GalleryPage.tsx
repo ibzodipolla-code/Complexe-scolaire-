@@ -10,9 +10,13 @@ export default function GalleryPage({ onSignIn }: { onSignIn: () => void }) {
 
   useEffect(() => {
     let active = true;
-    void fetchGalleryPublic().then((rows) => {
-      if (active) setItems(rows.filter((row) => isSafeMediaUrl(row.image_url)));
-    });
+    void fetchGalleryPublic()
+      .then((rows) => {
+        if (active) setItems(rows.filter((row) => isSafeMediaUrl(row.image_url)));
+      })
+      .catch(() => {
+        if (active) setItems([]);
+      });
     return () => {
       active = false;
     };

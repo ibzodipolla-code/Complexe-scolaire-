@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeSubmissionText, computeCohortMatches } from './aiDetector';
+import { analyzeSubmissionText, computeCohortMatches } from './aiDetector.ts';
 
 test('ignores very short submission notes without falsely flagging AI', () => {
   const report = analyzeSubmissionText('Voici mon travail, voir le fichier PDF joint.');

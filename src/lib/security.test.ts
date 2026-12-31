@@ -8,7 +8,7 @@ import {
   isSafeHttpUrl,
   isSafeMediaUrl,
   sanitizeDownloadName,
-} from './urlSafety';
+} from './urlSafety.ts';
 
 describe('URL & Media Security Validators', () => {
   it('accepts valid http and https URLs', () => {
@@ -155,7 +155,7 @@ describe('Default Admin Seed Integrity', () => {
   });
 
   it('generates a valid PDF roster with class name at top and 2 columns only', async () => {
-    const { buildClassRosterPdfBytes, classRosterPdfFilename, sortStudentsByOrder } = await import('./classPdf');
+    const { buildClassRosterPdfBytes, classRosterPdfFilename, sortStudentsByOrder } = await import('./classPdf.ts');
     assert.equal(classRosterPdfFilename('Terminale S2'), 'liste-terminale-s2.pdf');
     assert.equal(classRosterPdfFilename('Première S1'), 'liste-premiere-s1.pdf');
 
@@ -250,7 +250,7 @@ describe('UX & Authorization Safeguards', () => {
   });
 
   it('sorts mail recipients strictly by last name (final block) with tie-breaking', async () => {
-    const { lastNameOf, sortRecipientsByLastName, splitPersonName, MAIL_PRIORITIES } = await import('./mailHelpers');
+    const { lastNameOf, sortRecipientsByLastName, splitPersonName, MAIL_PRIORITIES } = await import('./mailHelpers.ts');
     assert.deepEqual(splitPersonName('Souleymane Sonar Ngom'), {
       firstNames: 'Souleymane Sonar',
       lastName: 'Ngom',

@@ -27,9 +27,13 @@ export default function ContactPage({ onSignIn }: { onSignIn: () => void }) {
 
   useEffect(() => {
     let active = true;
-    void fetchContactChannels().then((rows) => {
-      if (active) setChannels(rows);
-    });
+    void fetchContactChannels()
+      .then((rows) => {
+        if (active) setChannels(rows);
+      })
+      .catch(() => {
+        if (active) setChannels([]);
+      });
     return () => {
       active = false;
     };

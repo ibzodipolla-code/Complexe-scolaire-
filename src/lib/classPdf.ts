@@ -1,5 +1,5 @@
-import { identifierOf, type Profile } from '../types';
-import { sanitizeDownloadName } from './urlSafety';
+import { identifierOf, type Profile } from '../types.ts';
+import { sanitizeDownloadName } from './urlSafety.ts';
 
 /**
  * Générateur PDF 1.4 autonome (sans dépendance externe, compatible iframe/mobile)

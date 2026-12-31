@@ -7,16 +7,7 @@ import firebaseRulesPlugin from '@firebase/eslint-plugin-security-rules';
 
 export default tseslint.config(
   {
-    ignores: [
-      'dist/**/*',
-      'Firebase/**/*',
-      'PostgreSQL/**/*',
-      'MySQL/**/*',
-      'Supabase/**/*',
-      'Node.js/**/*',
-      'Vanilla/**/*',
-      'local/**/*',
-    ],
+    ignores: ['dist/**/*'],
   },
   firebaseRulesPlugin.configs['flat/recommended'],
   {
