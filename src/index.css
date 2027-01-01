@@ -5224,92 +5224,6 @@ a.link:focus-visible, button.link:focus-visible, .sidebar-settings-btn:focus-vis
   background: var(--brand);
 }
 
-/* Entry Choice Screen */
-.qz-entry-shell {
-  max-width: 720px;
-  width: 100%;
-  margin: 28px auto 0;
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-}
-.qz-entry-title {
-  font-family: var(--font-display);
-  font-size: clamp(24px, 3vw, 32px);
-  font-weight: 800;
-  letter-spacing: -0.025em;
-  color: var(--ink);
-  text-align: center;
-}
-.qz-entry-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
-.qz-entry-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 28px 24px;
-  border-radius: 18px;
-  border: 1.5px solid var(--line);
-  background: var(--surface);
-  color: var(--ink);
-  text-align: left;
-  cursor: pointer;
-  min-height: 176px;
-  transition: transform 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
-}
-.qz-entry-card:hover {
-  transform: translateY(-2px);
-  border-color: var(--brand);
-  box-shadow: 0 12px 28px rgba(14, 98, 72, 0.1);
-}
-.qz-entry-card.is-ai {
-  border-color: var(--brand-border);
-  background: linear-gradient(155deg, var(--brand-soft) 0%, var(--surface) 70%);
-}
-.qz-entry-icon {
-  width: 48px;
-  height: 48px;
-  border-radius: 14px;
-  display: grid;
-  place-items: center;
-  background: var(--surface-2);
-  color: var(--brand);
-  border: 1px solid var(--line);
-}
-.qz-entry-card.is-ai .qz-entry-icon {
-  background: var(--brand);
-  color: #ffffff;
-  border-color: var(--brand);
-}
-.qz-entry-card strong {
-  font-family: var(--font-display);
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--ink);
-  margin-top: 4px;
-}
-.qz-entry-card > span:not(.qz-entry-icon):not(.qz-entry-arrow) {
-  font-size: 13.5px;
-  color: var(--muted);
-}
-.qz-entry-arrow {
-  position: absolute;
-  right: 20px;
-  bottom: 20px;
-  color: var(--brand);
-  opacity: 0.72;
-  transition: transform 150ms ease, opacity 150ms ease;
-}
-.qz-entry-card:hover .qz-entry-arrow {
-  transform: translateX(3px);
-  opacity: 1;
-}
-
 /* AI Page 1 — Auto-Advance Dropzone */
 .qz-upload-stage {
   max-width: 620px;
@@ -6650,16 +6564,6 @@ a.link:focus-visible, button.link:focus-visible, .sidebar-settings-btn:focus-vis
 }
 
 @media (max-width: 720px) {
-  .qz-entry-shell {
-    margin-top: 8px;
-  }
-  .qz-entry-grid {
-    grid-template-columns: 1fr;
-  }
-  .qz-entry-card {
-    min-height: 126px;
-    padding: 20px 18px;
-  }
   .qz-upload-hero {
     min-height: 260px;
     padding: 28px 18px;

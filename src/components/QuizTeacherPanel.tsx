@@ -28,7 +28,6 @@ import {
   Minus,
   PenLine,
   Plus,
-  Sigma,
   Sparkles,
   Trash2,
   Users,
@@ -70,7 +69,7 @@ type EditableQuestion = {
   points: number;
 };
 
-type BuilderScreen = 'choose' | 'ai-upload' | 'ai-settings' | 'studio' | 'preview';
+type BuilderScreen = 'ai-upload' | 'ai-settings' | 'studio' | 'preview';
 type ActiveFieldTarget = 'prompt' | 'opt-0' | 'opt-1' | 'opt-2' | 'opt-3' | 'explanation';
 
 type QuizBuilderState = {
@@ -254,15 +253,15 @@ export function QuizTeacherPanel({
     setSelectedQuiz(null);
     setBuilder({
       quizId: null,
-      screen: 'choose',
-      cameFromAi: false,
+      screen: 'ai-upload',
+      cameFromAi: true,
       title: '',
       description: '',
       subject: profile.subject ?? '',
       classId: classes[0]?.id ?? '',
       status: 'published',
       sourceNames: [],
-      questions: [createEmptyQuestion(1)],
+      questions: [],
       aiFiles: [],
       aiQuestionCount: 6,
       aiDifficulty: 'moyen',
@@ -432,7 +431,7 @@ export function QuizTeacherPanel({
   };
 
   const requestExitBuilder = (): void => {
-    if (builder?.dirty) {
+    if (builder?.dirty && builder.questions.length > 0) {
       setConfirmExit(true);
       return;
     }
@@ -723,7 +722,7 @@ export function QuizTeacherPanel({
         action={
           quizzes.length > 0 ? (
             <button className="btn btn-primary" type="button" onClick={openNewBuilder}>
-              <Plus size={16} /> Nouveau quiz
+              <Sparkles size={16} /> Nouveau quiz
             </button>
           ) : undefined
         }
@@ -767,7 +766,7 @@ export function QuizTeacherPanel({
           </div>
           <h2>Aucun quiz</h2>
           <button className="btn btn-primary" type="button" onClick={openNewBuilder}>
-            <Plus size={16} /> Créer un quiz
+            <Sparkles size={16} /> Créer un quiz
           </button>
         </div>
       ) : filteredQuizzes.length === 0 ? (
@@ -1206,78 +1205,17 @@ function QuizBuilderView({
   };
 
   /* ----------------------------------------------------------------
-     SCREEN 1: Clean Entry Choice (2 sleek cards, zero clutter)
+     SCREEN 1 (AI Page 1): Upload Only — Auto-Advances on Drop/Pick!
      ---------------------------------------------------------------- */
-  if (builder.screen === 'choose') {
+  if (
+    builder.screen === 'ai-upload' ||
+    (builder.screen === 'studio' && builder.quizId === null && !builder.cameFromAi)
+  ) {
     return (
       <div className="qz-flow-page">
         <div className="qz-flow-top">
           <button type="button" className="class-back-link" onClick={onExit}>
             <ArrowLeft size={15} /> Quiz
-          </button>
-        </div>
-
-        <div className="qz-entry-shell qz-step-panel">
-          <h1 className="qz-entry-title">Nouveau quiz</h1>
-
-          <div className="qz-entry-grid">
-            <button
-              type="button"
-              className="qz-entry-card is-ai"
-              onClick={() => {
-                onError(null);
-                patch({ screen: 'ai-upload', cameFromAi: true }, false);
-              }}
-            >
-              <span className="qz-entry-icon">
-                <Sparkles size={24} />
-              </span>
-              <strong>Depuis un document</strong>
-              <span>Série d’exercices ou cours</span>
-              <span className="qz-entry-arrow">
-                <ArrowRight size={18} />
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className="qz-entry-card"
-              onClick={() => {
-                onError(null);
-                patch({ screen: 'studio', cameFromAi: false }, false);
-              }}
-            >
-              <span className="qz-entry-icon">
-                <Sigma size={24} />
-              </span>
-              <strong>Création manuelle</strong>
-              <span>Clavier mathématique visuel</span>
-              <span className="qz-entry-arrow">
-                <ArrowRight size={18} />
-              </span>
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  /* ----------------------------------------------------------------
-     SCREEN 2 (AI Page 1): Upload Only — Auto-Advances on Drop/Pick!
-     ---------------------------------------------------------------- */
-  if (builder.screen === 'ai-upload') {
-    return (
-      <div className="qz-flow-page">
-        <div className="qz-flow-top">
-          <button
-            type="button"
-            className="class-back-link"
-            onClick={() => {
-              onError(null);
-              patch({ screen: 'choose' }, false);
-            }}
-          >
-            <ArrowLeft size={15} /> Retour
           </button>
           <div className="qz-mini-dots" aria-label="Étape 1 sur 3">
             <span className="is-active" />
@@ -1478,16 +1416,6 @@ function QuizBuilderView({
                 <AlertCircle size={16} />
                 <span>{error}</span>
               </div>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  onError(null);
-                  patch({ screen: 'studio', cameFromAi: false }, false);
-                }}
-              >
-                Créer manuellement
-              </button>
             </div>
           )}
 

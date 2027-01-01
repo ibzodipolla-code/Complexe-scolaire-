@@ -443,6 +443,8 @@ describe('LaTeX, Quiz IA, Galerie interne, Camera & Lecteur interne', () => {
     const quizTeacherSrc = readFileSync(resolve(process.cwd(), 'src/components/QuizTeacherPanel.tsx'), 'utf8');
     assert.match(quizTeacherSrc, /'quiz_answer_keys'/);
     assert.match(quizTeacherSrc, /'quizzes'/);
+    assert.match(quizTeacherSrc, /screen:\s*'ai-upload'/);
+    assert.doesNotMatch(quizTeacherSrc, /'choose'|Création manuelle|Créer manuellement/);
 
     const quizStudentSrc = readFileSync(resolve(process.cwd(), 'src/components/QuizStudentPanel.tsx'), 'utf8');
     assert.match(quizStudentSrc, /'quiz_answer_keys'/);
