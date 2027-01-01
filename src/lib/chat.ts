@@ -5,7 +5,7 @@ import type { Profile } from '@/types';
 
 /* ---------- Types ---------- */
 
-export type ChatKind = 'text' | 'file' | 'voice';
+export type ChatKind = 'text' | 'file';
 
 export type ChatMessage = {
   id: string;
@@ -17,7 +17,6 @@ export type ChatMessage = {
   path?: string;
   mimeType?: string;
   fileName?: string;
-  duration?: number;
   at: number;
 };
 
@@ -50,7 +49,9 @@ export function loadHistory(userId: string): ChatMessage[] {
     const raw = window.localStorage.getItem(`${HISTORY_PREFIX}-${userId}`);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as ChatMessage[];
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((m) => m.kind === 'text' || m.kind === 'file')
+      : [];
   } catch {
     return [];
   }
@@ -132,7 +133,6 @@ export async function sendStaffMessage(msg: Omit<ChatMessage, 'id'>): Promise<st
   }
   if (msg.mimeType !== undefined) payload.mimeType = msg.mimeType.slice(0, 100);
   if (msg.fileName !== undefined) payload.fileName = msg.fileName.slice(0, 255);
-  if (msg.duration !== undefined && Number.isFinite(msg.duration)) payload.duration = msg.duration;
 
   try {
     const docRef = await addDoc(collection(db, 'staff_messages'), payload);
@@ -171,12 +171,6 @@ export function formatDayLabel(at: number): string {
   if (same(date, today)) return 'Aujourd’hui';
   if (same(date, yesterday)) return 'Hier';
   return new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'long' }).format(date);
-}
-
-export function formatDuration(seconds: number): string {
-  const s = Math.max(0, Math.round(seconds));
-  const m = Math.floor(s / 60);
-  return `${m}:${String(s % 60).padStart(2, '0')}`;
 }
 
 export function fileLabel(msg: ChatMessage): string {

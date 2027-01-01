@@ -131,7 +131,7 @@ export async function extractTextFromFile(file: File): Promise<{ text: string | 
     const text = extractPdfStrings(await file.arrayBuffer());
     return text
       ? { text }
-      : { text: null, reason: 'PDF scanné ou compressé : copiez le texte manuellement.' };
+      : { text: null, reason: 'PDF scanné ou illisible automatiquement : copiez le texte manuellement.' };
   }
   if (file.type.startsWith('image/')) {
     return { text: null, reason: 'Image détectée : collez le texte transcrit pour l’analyser.' };

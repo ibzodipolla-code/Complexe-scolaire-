@@ -6,6 +6,7 @@ import Messenger from '@/Messenger';
 import Mailbox from '@/Mailbox';
 import AppShell, { type NavEntry } from '@/AppShell';
 import UserAvatar from '@/components/UserAvatar';
+import { GalleryImage } from '@/components/GalleryImage';
 import { Badge, ConfirmDialog, EmptyState, Field, FilterTabs, KpiStrip, MetaLine, Modal, PageHeader, SearchBar } from '@/components/ui';
 import { db, FIRESTORE_EPOCH, handleFirestoreError, OperationType, timestampToIso } from '@/lib/firebase';
 import {
@@ -18,7 +19,7 @@ import {
   verifyAdminPassword,
 } from '@/lib/auth';
 import { downloadClassRosterPdf } from '@/lib/classPdf';
-import { isSafeHttpUrl, isSafeMediaUrl } from '@/lib/storage';
+import { isMediaOrHttpUrl, isSafeHttpUrl, removeSchoolFile, uploadSchoolFile } from '@/lib/storage';
 import {
   createClassInDb,
   createSubjectInDb,
@@ -367,7 +368,7 @@ export default function AdminApp({ profile }: { profile: Profile }) {
         }}
       />
     ),
-    gallery: <GalleryAdmin canDelete={profile.role === 'admin'} />,
+    gallery: <GalleryAdmin canDelete={profile.role === 'admin'} ownerId={profile.id} />,
     contact: <ContactAdmin />,
     trash: <TrashAdmin />,
   };
@@ -626,16 +627,31 @@ function AdminOverview({
 
 /* =============== Galerie =============== */
 
-function GalleryAdmin({ canDelete = false }: { canDelete?: boolean }) {
+function GalleryAdmin({ canDelete = false, ownerId = 'admin' }: { canDelete?: boolean; ownerId?: string }) {
   const [items, setItems] = useState<GalleryItem[] | null>(null);
   const [editing, setEditing] = useState<GalleryItem | null>(null);
   const [creating, setCreating] = useState(false);
   const [title, setTitle] = useState('');
+  const [sourceMode, setSourceMode] = useState<'url' | 'file'>('url');
   const [imageUrl, setImageUrl] = useState('');
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [filePreview, setFilePreview] = useState<string | null>(null);
   const [position, setPosition] = useState('0');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [toTrash, setToTrash] = useState<GalleryItem | null>(null);
+
+  useEffect(() => {
+    if (!imageFile) {
+      setFilePreview(null);
+      return;
+    }
+    const objectUrl = URL.createObjectURL(imageFile);
+    setFilePreview(objectUrl);
+    return () => {
+      URL.revokeObjectURL(objectUrl);
+    };
+  }, [imageFile]);
 
   const load = async (): Promise<void> => {
     const data = await fetchGalleryAdmin();
@@ -646,17 +662,30 @@ function GalleryAdmin({ canDelete = false }: { canDelete?: boolean }) {
     void load();
   }, []);
 
+  const resetModal = (): void => {
+    setCreating(false);
+    setEditing(null);
+    setImageFile(null);
+    setError(null);
+  };
+
   const openCreate = (): void => {
     setTitle('');
+    setSourceMode('file');
     setImageUrl('');
+    setImageFile(null);
     setPosition('0');
+    setError(null);
     setCreating(true);
   };
 
   const openEdit = (item: GalleryItem): void => {
     setTitle(item.title);
+    setSourceMode(item.image_url.startsWith('media:') ? 'file' : 'url');
     setImageUrl(item.image_url);
+    setImageFile(null);
     setPosition(String(item.position));
+    setError(null);
     setEditing(item);
   };
 
@@ -664,37 +693,62 @@ function GalleryAdmin({ canDelete = false }: { canDelete?: boolean }) {
     setBusy(true);
     setError(null);
     void (async () => {
-      if (!isSafeHttpUrl(imageUrl)) {
-        setBusy(false);
-        setError('L’adresse de l’image doit être une URL complète valide (https://…).');
-        return;
-      }
       const pos = Number(position);
       if (Number.isNaN(pos) || pos < 0) {
         setBusy(false);
         setError('La position doit être un nombre positif (0, 1, 2…).');
         return;
       }
+
+      let finalImageRef = imageUrl.trim();
+      let uploadedPath: string | null = null;
+
+      if (sourceMode === 'file' && imageFile) {
+        if (!imageFile.type.startsWith('image/')) {
+          setBusy(false);
+          setError('Sélectionnez un fichier image (PNG, JPG ou WebP).');
+          return;
+        }
+        const uploaded = await uploadSchoolFile(imageFile, 'gallery', ownerId);
+        if (uploaded.error || !uploaded.path) {
+          setBusy(false);
+          setError(uploaded.error ?? 'L’image interne n’a pas pu être enregistrée.');
+          return;
+        }
+        uploadedPath = uploaded.path;
+        finalImageRef = uploaded.path;
+      } else if (sourceMode === 'url') {
+        if (!isSafeHttpUrl(finalImageRef)) {
+          setBusy(false);
+          setError('L’adresse de l’image doit être une URL complète valide (https://…).');
+          return;
+        }
+      } else if (!isMediaOrHttpUrl(finalImageRef)) {
+        setBusy(false);
+        setError('Importez une image depuis votre appareil ou saisissez un lien URL.');
+        return;
+      }
+
       try {
         if (editing) {
           await updateDoc(doc(db, 'gallery_items', editing.id), {
             title: title.trim(),
-            image_url: imageUrl.trim(),
+            image_url: finalImageRef,
             position: pos,
           });
         } else if (creating) {
           await addDoc(collection(db, 'gallery_items'), {
             title: title.trim(),
-            image_url: imageUrl.trim(),
+            image_url: finalImageRef,
             position: pos,
             active: true,
             created_at: serverTimestamp(),
           });
         }
-        setCreating(false);
-        setEditing(null);
+        resetModal();
         await load();
       } catch {
+        if (uploadedPath) await removeSchoolFile(uploadedPath);
         setError('L’enregistrement a échoué. Réessayez.');
       } finally {
         setBusy(false);
@@ -726,6 +780,7 @@ function GalleryAdmin({ canDelete = false }: { canDelete?: boolean }) {
     <>
       <PageHeader
         title="Galerie"
+        subtitle="Ajoutez des photos internes ou des liens externes (https://…)"
         action={<button className="btn btn-primary" type="button" onClick={openCreate}><Plus size={15} /> Ajouter</button>}
       />
       {items === null ? (
@@ -735,18 +790,23 @@ function GalleryAdmin({ canDelete = false }: { canDelete?: boolean }) {
       ) : (
         <div className="panel table-wrap">
           <table>
-            <thead><tr><th>Aperçu</th><th>Titre</th><th>Position</th><th>État</th><th className="table-actions-col">Actions</th></tr></thead>
+            <thead><tr><th>Aperçu</th><th>Titre</th><th>Source</th><th>Position</th><th>État</th><th className="table-actions-col">Actions</th></tr></thead>
             <tbody>
               {items.map((item) => (
                 <tr key={item.id}>
                   <td>
-                    {isSafeMediaUrl(item.image_url) ? (
-                      <img className="gallery-thumb" src={item.image_url} alt={item.title || 'Aperçu'} loading="lazy" referrerPolicy="no-referrer" />
+                    {isMediaOrHttpUrl(item.image_url) ? (
+                      <GalleryImage className="gallery-thumb" src={item.image_url} alt={item.title || 'Aperçu'} />
                     ) : (
                       <span className="muted">URL invalide</span>
                     )}
                   </td>
                   <td><strong>{item.title || '—'}</strong></td>
+                  <td>
+                    <Badge tone={item.image_url.startsWith('media:') ? 'blue' : 'gray'}>
+                      {item.image_url.startsWith('media:') ? 'Interne' : 'Lien'}
+                    </Badge>
+                  </td>
                   <td><span className="mono-id">{item.position}</span></td>
                   <td>{item.active ? <Badge tone="green">Visible</Badge> : <Badge tone="gray">Masquée</Badge>}</td>
                   <td className="table-actions">
@@ -772,24 +832,56 @@ function GalleryAdmin({ canDelete = false }: { canDelete?: boolean }) {
         onClose={() => setToTrash(null)}
       />
       {(creating || editing) && (
-        <Modal title={editing ? 'Modifier l’image' : 'Ajouter une image'} onClose={() => { setCreating(false); setEditing(null); }}>
+        <Modal title={editing ? 'Modifier l’image' : 'Ajouter une image'} onClose={resetModal}>
           <Field label="Titre">
             <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Légende de l’image…" />
           </Field>
-          <Field label="URL de l’image">
-            <input value={imageUrl} onChange={(event) => setImageUrl(event.target.value)} placeholder="https://…" />
-          </Field>
+          <div style={{ marginBottom: 14 }}>
+            <FilterTabs
+              label="Source de l’image"
+              value={sourceMode}
+              onChange={(mode) => {
+                setSourceMode(mode);
+                setError(null);
+              }}
+              options={[
+                { id: 'file', label: 'Image interne' },
+                { id: 'url', label: 'Lien URL' },
+              ]}
+            />
+          </div>
+          {sourceMode === 'file' ? (
+            <Field label="Importer une image" hint="PNG, JPG, WebP">
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={(event) => setImageFile(event.target.files?.[0] ?? null)}
+              />
+            </Field>
+          ) : (
+            <Field label="URL de l’image">
+              <input value={imageUrl} onChange={(event) => setImageUrl(event.target.value)} placeholder="https://…" />
+            </Field>
+          )}
           <Field label="Position">
             <input inputMode="numeric" value={position} onChange={(event) => setPosition(event.target.value)} placeholder="0" />
           </Field>
-          {isSafeHttpUrl(imageUrl) && (
+          {sourceMode === 'file' && filePreview ? (
+            <figure className="gallery-preview-figure">
+              <img src={filePreview} alt="Aperçu" />
+            </figure>
+          ) : sourceMode === 'file' && imageUrl.startsWith('media:') ? (
+            <figure className="gallery-preview-figure">
+              <GalleryImage src={imageUrl} alt="Aperçu" />
+            </figure>
+          ) : sourceMode === 'url' && isSafeHttpUrl(imageUrl) ? (
             <figure className="gallery-preview-figure">
               <img src={imageUrl.trim()} alt="Aperçu" referrerPolicy="no-referrer" />
             </figure>
-          )}
+          ) : null}
           {error && <div className="form-error">{error}</div>}
           <div className="modal-actions">
-            <button className="btn" type="button" onClick={() => { setCreating(false); setEditing(null); }} disabled={busy}>Annuler</button>
+            <button className="btn" type="button" onClick={resetModal} disabled={busy}>Annuler</button>
             <button className="btn btn-primary" type="button" disabled={busy} onClick={save}>{busy ? 'Enregistrement…' : 'Enregistrer'}</button>
           </div>
         </Modal>

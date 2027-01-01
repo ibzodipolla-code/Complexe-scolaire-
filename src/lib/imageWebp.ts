@@ -104,7 +104,7 @@ export async function compressImageToWebp(file: File): Promise<{ dataUrl: string
       }
     }
 
-    throw new Error('L’image reste trop volumineuse après compression WebP.');
+    throw new Error('L’image reste trop volumineuse.');
   } finally {
     cleanup();
   }

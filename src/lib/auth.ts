@@ -497,7 +497,7 @@ export async function updateOwnAvatar(
   avatar: string,
 ): Promise<string | null> {
   if (!isWebpAvatar(avatar)) {
-    return 'Importez une image valide (compressée en WebP).';
+    return 'Importez une image valide.';
   }
   try {
     await updateDoc(doc(db, 'profiles', profile.id), {

@@ -89,6 +89,8 @@
         "instruction": { "type": "string", "minLength": 1, "maxLength": 5000 },
         "due_at": { "type": "string", "maxLength": 64 },
         "attachment_url": { "type": "string", "maxLength": 2000 },
+        "total_points": { "type": "number" },
+        "bareme": { "type": "array", "maxItems": 15 },
         "created_at": { "type": "string", "format": "date-time" }
       },
       "required": ["class_id", "teacher_id", "title", "instruction", "due_at", "created_at"]
@@ -151,7 +153,8 @@
         "data_url": { "type": "string", "minLength": 10, "maxLength": 800000 },
         "mime_type": { "type": "string", "minLength": 5, "maxLength": 100 },
         "file_name": { "type": "string", "minLength": 1, "maxLength": 160 },
-        "category": { "type": "string", "enum": ["exercises", "submissions", "videos", "courses", "practice_exercises", "evaluations"] },
+        "category": { "type": "string", "enum": ["exercises", "submissions", "courses", "practice_exercises", "evaluations", "gallery", "staff"] },
+        "encoding": { "type": "string", "enum": ["gzip", "identity"] },
         "owner_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "created_at": { "type": "string", "format": "date-time" }
       },
@@ -169,24 +172,20 @@
         "status": { "type": "string", "enum": ["submitted", "graded"] },
         "grade": { "type": "number" },
         "feedback": { "type": "string", "maxLength": 3000 },
+        "ai_score": { "type": "number" },
+        "ai_verdict": { "type": "string", "enum": ["human", "suspect", "ai", "insufficient"] },
+        "ai_confidence": { "type": "string", "enum": ["low", "moderate", "high"] },
+        "ai_reasons": { "type": "array", "maxItems": 8 },
+        "ai_suggested_grade": { "type": "number" },
+        "ai_feedback": { "type": "string", "maxLength": 4000 },
+        "ai_criteria": { "type": "array", "maxItems": 15 },
+        "ai_forensic_signals": { "type": "array", "maxItems": 10 },
+        "ai_handwriting_note": { "type": "string", "maxLength": 1000 },
+        "ai_analyzed_at": { "type": "string", "maxLength": 64 },
         "created_at": { "type": "string", "format": "date-time" },
         "updated_at": { "type": "string", "format": "date-time" }
       },
       "required": ["exercise_id", "student_id", "status", "created_at"]
-    },
-    "VideoItem": {
-      "title": "VideoItem",
-      "description": "Video lesson published by a teacher.",
-      "type": "object",
-      "properties": {
-        "teacher_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "class_id": { "type": "string", "maxLength": 128 },
-        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
-        "description": { "type": "string", "maxLength": 2000 },
-        "url": { "type": "string", "minLength": 1, "maxLength": 2000 },
-        "created_at": { "type": "string", "format": "date-time" }
-      },
-      "required": ["teacher_id", "title", "url", "created_at"]
     },
     "Announcement": {
       "title": "Announcement",
@@ -303,12 +302,11 @@
         "from": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "to": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "kind": { "type": "string", "enum": ["text", "file", "voice"] },
+        "kind": { "type": "string", "enum": ["text", "file"] },
         "text": { "type": "string", "maxLength": 4000 },
         "path": { "type": "string", "maxLength": 850000 },
         "mimeType": { "type": "string", "maxLength": 100 },
         "fileName": { "type": "string", "maxLength": 255 },
-        "duration": { "type": "number" },
         "at": { "type": "number" }
       },
       "required": ["from", "name", "to", "kind", "at"]
@@ -338,6 +336,58 @@
         "to_id", "to_name", "to_role", "subject", "body",
         "read_by_recipient", "deleted_by_sender", "deleted_by_recipient", "created_at"
       ]
+    },
+    "Quiz": {
+      "title": "Quiz",
+      "description": "AI-generated or manual quiz questions without answer key.",
+      "type": "object",
+      "properties": {
+        "class_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacher_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subject": { "type": "string", "maxLength": 80 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["draft", "published"] },
+        "total_points": { "type": "number" },
+        "source_names": { "type": "array", "maxItems": 4 },
+        "questions": { "type": "array", "maxItems": 30 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["class_id", "teacher_id", "title", "status", "total_points", "questions", "created_at"]
+    },
+    "QuizAnswerKey": {
+      "title": "QuizAnswerKey",
+      "description": "Separate answer key for a quiz so students never receive answers before completing it.",
+      "type": "object",
+      "properties": {
+        "quiz_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacher_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "answers": { "type": "array", "maxItems": 30 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["quiz_id", "teacher_id", "class_id", "answers", "created_at"]
+    },
+    "QuizAttempt": {
+      "title": "QuizAttempt",
+      "description": "Student quiz completion attempt with final grade and correction breakdown.",
+      "type": "object",
+      "properties": {
+        "quiz_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_name": { "type": "string", "maxLength": 120 },
+        "score": { "type": "number" },
+        "total_points": { "type": "number" },
+        "grade_on_20": { "type": "number" },
+        "correct_count": { "type": "number" },
+        "question_count": { "type": "number" },
+        "details": { "type": "array", "maxItems": 30 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["quiz_id", "class_id", "student_id", "score", "total_points", "grade_on_20", "correct_count", "question_count", "details", "created_at"]
     }
   },
   "firestore": {
@@ -385,10 +435,6 @@
       "schema": { "$ref": "#/entities/Submission" },
       "description": "Student exercise submissions."
     },
-    "/videos/{videoId}": {
-      "schema": { "$ref": "#/entities/VideoItem" },
-      "description": "Video lessons."
-    },
     "/announcements/{announcementId}": {
       "schema": { "$ref": "#/entities/Announcement" },
       "description": "School announcements."
@@ -432,6 +478,18 @@
     "/subjects/{subjectId}": {
       "schema": { "$ref": "#/entities/Subject" },
       "description": "Academic subjects managed by admin."
+    },
+    "/quizzes/{quizId}": {
+      "schema": { "$ref": "#/entities/Quiz" },
+      "description": "Quizzes without answer keys."
+    },
+    "/quiz_answer_keys/{quizId}": {
+      "schema": { "$ref": "#/entities/QuizAnswerKey" },
+      "description": "Separate answer keys and explanations for quizzes."
+    },
+    "/quiz_attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/QuizAttempt" },
+      "description": "Student quiz attempts and corrections."
     }
   }
 }

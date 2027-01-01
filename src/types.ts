@@ -24,6 +24,11 @@ export type ClassInfo = {
   level: number;
 };
 
+export type BaremeItem = {
+  label: string;
+  max_points: number;
+};
+
 export type Exercise = {
   id: string;
   class_id: string;
@@ -32,6 +37,8 @@ export type Exercise = {
   instruction: string;
   due_at: string;
   attachment_url: string | null;
+  total_points?: number;
+  bareme?: BaremeItem[];
   created_at: string;
 };
 
@@ -75,6 +82,19 @@ export type EvaluationItem = {
   created_at: string;
 };
 
+export type AiCriterionScore = {
+  label: string;
+  score: number;
+  max_points: number;
+  comment: string;
+};
+
+export type AiForensicSignal = {
+  label: string;
+  indicator: 'human' | 'mixed' | 'ai';
+  detail: string;
+};
+
 export type Submission = {
   id: string;
   exercise_id: string;
@@ -84,16 +104,76 @@ export type Submission = {
   status: 'submitted' | 'graded';
   grade: number | null;
   feedback: string | null;
+  ai_score?: number | null;
+  ai_verdict?: 'human' | 'suspect' | 'ai' | 'insufficient' | null;
+  ai_confidence?: 'low' | 'moderate' | 'high' | null;
+  ai_reasons?: string[];
+  ai_suggested_grade?: number | null;
+  ai_feedback?: string | null;
+  ai_criteria?: AiCriterionScore[];
+  ai_forensic_signals?: AiForensicSignal[];
+  ai_handwriting_note?: string | null;
+  ai_analyzed_at?: string | null;
   created_at: string;
 };
 
-export type VideoItem = {
+export type QuizQuestion = {
   id: string;
+  prompt: string;
+  options: string[];
+  points: number;
+};
+
+export type Quiz = {
+  id: string;
+  class_id: string;
   teacher_id: string;
-  class_id: string | null;
+  subject: string | null;
   title: string;
   description: string | null;
-  url: string;
+  status: 'draft' | 'published';
+  total_points: number;
+  source_names: string[];
+  questions: QuizQuestion[];
+  created_at: string;
+};
+
+export type QuizAnswerKeyItem = {
+  question_id: string;
+  correct_index: number;
+  explanation: string;
+  points: number;
+};
+
+export type QuizAnswerKey = {
+  quiz_id: string;
+  teacher_id: string;
+  class_id: string;
+  answers: QuizAnswerKeyItem[];
+};
+
+export type QuizAttemptDetail = {
+  question_id: string;
+  selected_index: number;
+  correct_index: number;
+  is_correct: boolean;
+  explanation: string;
+  points_earned: number;
+  max_points: number;
+};
+
+export type QuizAttempt = {
+  id: string;
+  quiz_id: string;
+  class_id: string;
+  student_id: string;
+  student_name?: string | null;
+  score: number;
+  total_points: number;
+  grade_on_20: number;
+  correct_count: number;
+  question_count: number;
+  details: QuizAttemptDetail[];
   created_at: string;
 };
 

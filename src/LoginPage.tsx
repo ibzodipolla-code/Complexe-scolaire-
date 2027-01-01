@@ -48,7 +48,7 @@ export default function LoginPage({ onSignedIn }: { onSignedIn: (profile: Profil
           <div className="auth-showcase-copy">
             <h2>Plateforme pédagogique et administrative</h2>
             <p>
-              Accédez aux exercices par classe, aux rendus corrigés, aux séances vidéo et à la messagerie interne de l’établissement.
+              Accédez aux exercices par classe, aux rendus corrigés, aux quiz et à la messagerie interne de l’établissement.
             </p>
           </div>
 

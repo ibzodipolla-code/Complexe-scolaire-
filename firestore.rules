@@ -30,12 +30,19 @@ service cloud.firestore {
       return val is string && val.size() >= 8 && val.size() <= maxLen && val.matches('^https?://[^\\s]+$');
     }
 
+    function isSafeGalleryImageRef(val, maxLen) {
+      return val is string && val.size() >= 7 && val.size() <= maxLen && (
+        val.matches('^https?://[^\\s]+$')
+        || val.matches('^media:[a-zA-Z0-9_\\-]+$')
+      );
+    }
+
     function isSafeAttachmentRef(val, maxLen) {
       return val == null || (
         val is string && val.size() <= maxLen && (
           val.matches('^https?://[^\\s]+$')
           || val.matches('^media:[a-zA-Z0-9_\\-]+$')
-          || val.matches('^(exercises|submissions|videos|courses|practice_exercises|evaluations|staff)/[a-zA-Z0-9_.\\-/]+$')
+          || val.matches('^(exercises|submissions|courses|practice_exercises|evaluations|staff|gallery)/[a-zA-Z0-9_.\\-/]+$')
         )
       );
     }
@@ -47,8 +54,6 @@ service cloud.firestore {
           || val.matches('^media:[a-zA-Z0-9_\\-]+$')
           || val.matches('^staff/[a-zA-Z0-9_.\\-/]+$')
           || val.matches('^data:image/(webp|jpeg|png|gif|bmp|avif);base64,[A-Za-z0-9+/=]+$')
-          || val.matches('^data:audio/(webm|mp4|mpeg|mp3|ogg|wav|x-wav|aac|x-m4a|opus)(; ?[a-zA-Z0-9._-]+=[a-zA-Z0-9.,_\\-]+){0,4};base64,[A-Za-z0-9+/=]+$')
-          || val.matches('^data:video/(mp4|webm|ogg|quicktime|x-m4v)(; ?[a-zA-Z0-9._-]+=[a-zA-Z0-9.,_\\-]+){0,4};base64,[A-Za-z0-9+/=]+$')
           || val.matches('^data:application/pdf;base64,[A-Za-z0-9+/=]+$')
           || val.matches('^data:application/msword;base64,[A-Za-z0-9+/=]+$')
           || val.matches('^data:application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document;base64,[A-Za-z0-9+/=]+$')
@@ -128,13 +133,18 @@ service cloud.firestore {
 
     function isValidExercise(data) {
       return data.keys().hasAll(['class_id', 'teacher_id', 'title', 'instruction', 'due_at', 'created_at'])
-        && data.keys().hasOnly(['class_id', 'teacher_id', 'title', 'instruction', 'due_at', 'attachment_url', 'created_at'])
+        && data.keys().hasOnly([
+          'class_id', 'teacher_id', 'title', 'instruction', 'due_at',
+          'attachment_url', 'total_points', 'bareme', 'created_at'
+        ])
         && isValidId(data.class_id)
         && isValidId(data.teacher_id)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && data.instruction is string && data.instruction.size() >= 1 && data.instruction.size() <= 5000
         && data.due_at is string && data.due_at.size() >= 1 && data.due_at.size() <= 64
         && (!('attachment_url' in data) || isSafeAttachmentRef(data.attachment_url, 2000))
+        && (!('total_points' in data) || (data.total_points is number && data.total_points >= 1 && data.total_points <= 100))
+        && (!('bareme' in data) || (data.bareme is list && data.bareme.size() <= 15))
         && data.created_at is timestamp;
     }
 
@@ -176,7 +186,11 @@ service cloud.firestore {
       return data.keys().hasAll(['exercise_id', 'student_id', 'status', 'created_at'])
         && data.keys().hasOnly([
           'exercise_id', 'student_id', 'note', 'attachment_url',
-          'status', 'grade', 'feedback', 'created_at', 'updated_at'
+          'status', 'grade', 'feedback',
+          'ai_score', 'ai_verdict', 'ai_confidence', 'ai_reasons',
+          'ai_suggested_grade', 'ai_feedback', 'ai_criteria',
+          'ai_forensic_signals', 'ai_handwriting_note', 'ai_analyzed_at',
+          'created_at', 'updated_at'
         ])
         && isValidId(data.exercise_id)
         && isValidId(data.student_id)
@@ -185,19 +199,18 @@ service cloud.firestore {
         && data.status in ['submitted', 'graded']
         && (!('grade' in data) || data.grade == null || (data.status == 'graded' && data.grade is number && data.grade >= 0 && data.grade <= 20))
         && (!('feedback' in data) || isOptionalString(data.feedback, 3000))
+        && (!('ai_score' in data) || data.ai_score == null || (data.ai_score is number && data.ai_score >= 0 && data.ai_score <= 100))
+        && (!('ai_verdict' in data) || data.ai_verdict == null || data.ai_verdict in ['human', 'suspect', 'ai', 'insufficient'])
+        && (!('ai_confidence' in data) || data.ai_confidence == null || data.ai_confidence in ['low', 'moderate', 'high'])
+        && (!('ai_reasons' in data) || (data.ai_reasons is list && data.ai_reasons.size() <= 8))
+        && (!('ai_suggested_grade' in data) || data.ai_suggested_grade == null || (data.ai_suggested_grade is number && data.ai_suggested_grade >= 0 && data.ai_suggested_grade <= 100))
+        && (!('ai_feedback' in data) || isOptionalString(data.ai_feedback, 4000))
+        && (!('ai_criteria' in data) || (data.ai_criteria is list && data.ai_criteria.size() <= 15))
+        && (!('ai_forensic_signals' in data) || (data.ai_forensic_signals is list && data.ai_forensic_signals.size() <= 10))
+        && (!('ai_handwriting_note' in data) || isOptionalString(data.ai_handwriting_note, 1000))
+        && (!('ai_analyzed_at' in data) || isOptionalString(data.ai_analyzed_at, 64))
         && data.created_at is timestamp
         && (!('updated_at' in data) || data.updated_at is timestamp);
-    }
-
-    function isValidVideo(data) {
-      return data.keys().hasAll(['teacher_id', 'title', 'url', 'created_at'])
-        && data.keys().hasOnly(['teacher_id', 'class_id', 'title', 'description', 'url', 'created_at'])
-        && isValidId(data.teacher_id)
-        && (!('class_id' in data) || isOptionalString(data.class_id, 128))
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
-        && (!('description' in data) || isOptionalString(data.description, 2000))
-        && isSafeAttachmentRef(data.url, 2000) && data.url != null
-        && data.created_at is timestamp;
     }
 
     function isValidAnnouncement(data) {
@@ -252,7 +265,7 @@ service cloud.firestore {
       return data.keys().hasAll(['title', 'image_url', 'position', 'active'])
         && data.keys().hasOnly(['title', 'image_url', 'position', 'active', 'created_at'])
         && data.title is string && data.title.size() <= 200
-        && isSafeHttpUrl(data.image_url, 2000)
+        && isSafeGalleryImageRef(data.image_url, 2000)
         && data.position is number && data.position >= 0
         && data.active is bool
         && (!('created_at' in data) || data.created_at is timestamp);
@@ -290,16 +303,15 @@ service cloud.firestore {
 
     function isValidStaffMessage(data) {
       return data.keys().hasAll(['from', 'name', 'to', 'kind', 'at'])
-        && data.keys().hasOnly(['from', 'name', 'to', 'kind', 'text', 'path', 'mimeType', 'fileName', 'duration', 'at'])
+        && data.keys().hasOnly(['from', 'name', 'to', 'kind', 'text', 'path', 'mimeType', 'fileName', 'at'])
         && isValidId(data.from)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.to is string && data.to.size() >= 1 && data.to.size() <= 128
-        && data.kind in ['text', 'file', 'voice']
+        && data.kind in ['text', 'file']
         && (!('text' in data) || isOptionalString(data.text, 4000))
         && (!('path' in data) || isSafeStaffMessagePath(data.path))
         && (!('mimeType' in data) || isOptionalString(data.mimeType, 100))
         && (!('fileName' in data) || isOptionalString(data.fileName, 255))
-        && (!('duration' in data) || data.duration == null || data.duration is number)
         && data.at is number;
     }
 
@@ -336,18 +348,77 @@ service cloud.firestore {
 
     function isValidSchoolMedia(data) {
       return data.keys().hasAll(['data_url', 'mime_type', 'file_name', 'category', 'owner_id', 'created_at'])
-        && data.keys().hasOnly(['data_url', 'mime_type', 'file_name', 'category', 'owner_id', 'created_at'])
+        && data.keys().hasOnly(['data_url', 'mime_type', 'file_name', 'category', 'owner_id', 'encoding', 'created_at'])
         && data.data_url is string && data.data_url.size() >= 10 && data.data_url.size() <= 800000
+        && (!('encoding' in data) || data.encoding in ['gzip', 'identity'])
         && (
           data.data_url.matches('^data:image/(webp|jpeg|png);base64,.*')
           || data.data_url.matches('^data:application/pdf;base64,.*')
           || data.data_url.matches('^data:application/msword;base64,.*')
           || data.data_url.matches('^data:application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document;base64,.*')
+          || (
+            ('encoding' in data)
+            && data.encoding == 'gzip'
+            && data.data_url.matches('^data:application/gzip;base64,[A-Za-z0-9+/=]+$')
+            && data.mime_type in ['application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document']
+          )
         )
         && data.mime_type is string && data.mime_type.size() >= 5 && data.mime_type.size() <= 100
         && data.file_name is string && data.file_name.size() >= 1 && data.file_name.size() <= 160
-        && data.category in ['exercises', 'submissions', 'videos', 'courses', 'practice_exercises', 'evaluations']
+        && data.category in ['exercises', 'submissions', 'courses', 'practice_exercises', 'evaluations', 'gallery', 'staff']
         && isValidId(data.owner_id)
+        && data.created_at is timestamp;
+    }
+
+    function isValidQuiz(data) {
+      return data.keys().hasAll(['class_id', 'teacher_id', 'title', 'status', 'total_points', 'questions', 'created_at'])
+        && data.keys().hasOnly([
+          'class_id', 'teacher_id', 'subject', 'title', 'description',
+          'status', 'total_points', 'source_names', 'questions', 'created_at', 'updated_at'
+        ])
+        && isValidId(data.class_id)
+        && isValidId(data.teacher_id)
+        && (!('subject' in data) || isOptionalString(data.subject, 80))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('description' in data) || isOptionalString(data.description, 2000))
+        && data.status in ['draft', 'published']
+        && data.total_points is number && data.total_points > 0 && data.total_points <= 500
+        && (!('source_names' in data) || (data.source_names is list && data.source_names.size() <= 4))
+        && data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 30
+        && data.created_at is timestamp
+        && (!('updated_at' in data) || data.updated_at is timestamp);
+    }
+
+    function isValidQuizAnswerKey(data) {
+      return data.keys().hasAll(['quiz_id', 'teacher_id', 'class_id', 'answers', 'created_at'])
+        && data.keys().hasOnly(['quiz_id', 'teacher_id', 'class_id', 'answers', 'created_at', 'updated_at'])
+        && isValidId(data.quiz_id)
+        && isValidId(data.teacher_id)
+        && isValidId(data.class_id)
+        && data.answers is list && data.answers.size() >= 1 && data.answers.size() <= 30
+        && data.created_at is timestamp
+        && (!('updated_at' in data) || data.updated_at is timestamp);
+    }
+
+    function isValidQuizAttempt(data) {
+      return data.keys().hasAll([
+          'quiz_id', 'class_id', 'student_id', 'score', 'total_points',
+          'grade_on_20', 'correct_count', 'question_count', 'details', 'created_at'
+        ])
+        && data.keys().hasOnly([
+          'quiz_id', 'class_id', 'student_id', 'student_name', 'score', 'total_points',
+          'grade_on_20', 'correct_count', 'question_count', 'details', 'created_at'
+        ])
+        && isValidId(data.quiz_id)
+        && isValidId(data.class_id)
+        && isValidId(data.student_id)
+        && (!('student_name' in data) || isOptionalString(data.student_name, 120))
+        && data.score is number && data.score >= 0
+        && data.total_points is number && data.total_points > 0
+        && data.grade_on_20 is number && data.grade_on_20 >= 0 && data.grade_on_20 <= 20
+        && data.correct_count is number && data.correct_count >= 0
+        && data.question_count is number && data.question_count >= 1
+        && data.details is list && data.details.size() <= 30
         && data.created_at is timestamp;
     }
 
@@ -525,22 +596,13 @@ service cloud.firestore {
         && incoming().created_at == existing().created_at
         && incoming().updated_at == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'note', 'attachment_url', 'status', 'feedback', 'grade', 'updated_at'
+          'note', 'attachment_url', 'status', 'feedback', 'grade',
+          'ai_score', 'ai_verdict', 'ai_confidence', 'ai_reasons',
+          'ai_suggested_grade', 'ai_feedback', 'ai_criteria',
+          'ai_forensic_signals', 'ai_handwriting_note', 'ai_analyzed_at',
+          'updated_at'
         ]);
       allow delete: if isValidId(submissionId);
-    }
-
-    match /videos/{videoId} {
-      allow get: if isValidId(videoId);
-      allow list: if resource.data.class_id == null || resource.data.class_id is string || resource.data.created_at >= timestamp.date(1970, 1, 1);
-      allow create: if isValidId(videoId)
-        && isValidVideo(incoming())
-        && incoming().created_at == request.time;
-      allow update: if isValidId(videoId)
-        && isValidVideo(incoming())
-        && incoming().teacher_id == existing().teacher_id
-        && incoming().created_at == existing().created_at;
-      allow delete: if isValidId(videoId);
     }
 
     match /announcements/{announcementId} {
@@ -657,6 +719,45 @@ service cloud.firestore {
         && isValidSchoolMedia(incoming())
         && incoming().created_at == request.time;
       allow delete: if isValidId(mediaId);
+    }
+
+    match /quizzes/{quizId} {
+      allow get: if isValidId(quizId);
+      allow list: if resource.data.teacher_id is string || resource.data.class_id is string || resource.data.created_at >= timestamp.date(1970, 1, 1);
+      allow create: if isValidId(quizId)
+        && isValidQuiz(incoming())
+        && incoming().created_at == request.time
+        && exists(/databases/$(database)/documents/classes/$(incoming().class_id));
+      allow update: if isValidId(quizId)
+        && isValidQuiz(incoming())
+        && incoming().teacher_id == existing().teacher_id
+        && incoming().created_at == existing().created_at;
+      allow delete: if isValidId(quizId);
+    }
+
+    match /quiz_answer_keys/{quizId} {
+      allow get: if isValidId(quizId);
+      allow list: if resource.data.teacher_id is string;
+      allow create: if isValidId(quizId)
+        && isValidQuizAnswerKey(incoming())
+        && incoming().quiz_id == quizId
+        && incoming().created_at == request.time;
+      allow update: if isValidId(quizId)
+        && isValidQuizAnswerKey(incoming())
+        && incoming().quiz_id == existing().quiz_id
+        && incoming().teacher_id == existing().teacher_id
+        && incoming().created_at == existing().created_at;
+      allow delete: if isValidId(quizId);
+    }
+
+    match /quiz_attempts/{attemptId} {
+      allow get: if isValidId(attemptId);
+      allow list: if resource.data.quiz_id is string || resource.data.student_id is string;
+      allow create: if isValidId(attemptId)
+        && isValidQuizAttempt(incoming())
+        && incoming().created_at == request.time
+        && exists(/databases/$(database)/documents/quizzes/$(incoming().quiz_id));
+      allow delete: if isValidId(attemptId);
     }
   }
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
-import { Download, ExternalLink, FileSearch, Plus } from 'lucide-react';
+import { BookOpen, CheckCircle2, Download, FileSearch, Plus, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
 import SettingsScreen from '@/SettingsScreen';
 import Messenger from '@/Messenger';
 import Mailbox from '@/Mailbox';
@@ -8,18 +8,25 @@ import AppShell, { type NavEntry } from '@/AppShell';
 import UserAvatar from '@/components/UserAvatar';
 import { AiAnalyzerModal, AiDetectionPanel, AiVerdictBadge } from '@/components/AiDetectionPanel';
 import { AttachmentPreview } from '@/components/AttachmentPreview';
+import { DocumentViewer } from '@/components/DocumentViewer';
+import { LatexText } from '@/components/LatexText';
+import { QuizTeacherPanel } from '@/components/QuizTeacherPanel';
 import { Badge, ConfirmDialog, EmptyState, Field, FilterTabs, KpiStrip, MetaLine, Modal, PageHeader, SearchBar } from '@/components/ui';
+import { requestSubmissionAnalysis, storedAttachmentToBase64 } from '@/lib/aiClient';
 import { analyzeSubmissionText, computeCohortMatches, type CohortMatch, type DetectionReport } from '@/lib/aiDetector';
 import { downloadClassRosterPdf } from '@/lib/classPdf';
 import { db, FIRESTORE_EPOCH, handleFirestoreError, OperationType, timestampToIso } from '@/lib/firebase';
-import { createSchoolFileUrl, isSafeMediaUrl, removeSchoolFile, sanitizeDownloadName, uploadSchoolFile, type SchoolFileCategory } from '@/lib/storage';
+import { removeSchoolFile, uploadSchoolFile, type SchoolFileCategory } from '@/lib/storage';
 import { fetchProfilesOfStudents, fetchTeacherAssignmentDetails, subscribeClasses } from '@/lib/school';
 import { extractTextFromStoredAttachment } from '@/lib/submissionText';
 import {
   formatDate,
   formatDateTime,
   identifierOf,
+  type AiCriterionScore,
+  type AiForensicSignal,
   type Announcement,
+  type BaremeItem,
   type ClassInfo,
   type CourseItem,
   type EvaluationItem,
@@ -28,7 +35,6 @@ import {
   type PracticeExercise,
   type Profile,
   type Submission,
-  type VideoItem,
 } from '@/types';
 import {
   IconBell,
@@ -40,7 +46,7 @@ import {
   IconMail,
   IconNotebook,
   IconOpenBook,
-  IconPlayScreen,
+  IconQuiz,
   IconUsers,
 } from '@/icons';
 
@@ -51,10 +57,10 @@ const nav: NavEntry[] = [
   { id: 'courses', label: 'Cours', icon: <IconBookCourse /> },
   { id: 'practice', label: 'Exercices', icon: <IconOpenBook /> },
   { id: 'exercises', label: 'Exercices à rendre', icon: <IconNotebook /> },
+  { id: 'quizzes', label: 'Quiz', icon: <IconQuiz /> },
   { id: 'submissions', label: 'Rendus', icon: <IconFileCheck /> },
   { id: 'evaluations', label: 'Évaluations', icon: <IconEvaluation /> },
   { id: 'students', label: 'Élèves', icon: <IconUsers /> },
-  { id: 'videos', label: 'Vidéos', icon: <IconPlayScreen /> },
   { id: 'announcements', label: 'Annonces', icon: <IconBell /> },
 ];
 
@@ -84,20 +90,19 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
   const [exercises, setExercises] = useState<Exercise[]>([]);
   const [evaluations, setEvaluations] = useState<EvaluationItem[]>([]);
   const [submissions, setSubmissions] = useState<Submission[]>([]);
-  const [videos, setVideos] = useState<VideoItem[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [loading, setLoading] = useState(true);
   const [showCourseForm, setShowCourseForm] = useState(false);
   const [showPracticeForm, setShowPracticeForm] = useState(false);
   const [showExerciseForm, setShowExerciseForm] = useState(false);
   const [showEvaluationForm, setShowEvaluationForm] = useState(false);
-  const [showVideoForm, setShowVideoForm] = useState(false);
   const [showAnnouncementForm, setShowAnnouncementForm] = useState(false);
   const [reviewing, setReviewing] = useState<Submission | null>(null);
+  const [readerDoc, setReaderDoc] = useState<{ path: string; title: string } | null>(null);
 
   const loadAll = useCallback(async (): Promise<void> => {
     try {
-      const [clsSnap, myAssignments, crsSnap, pracSnap, exSnap, evalSnap, sbsSnap, vidSnap, annSnap] = await Promise.all([
+      const [clsSnap, myAssignments, crsSnap, pracSnap, exSnap, evalSnap, sbsSnap, annSnap] = await Promise.all([
         getDocs(query(collection(db, 'classes'), where('level', '>=', 0), limit(50))),
         fetchTeacherAssignmentDetails(profile.id),
         getDocs(query(collection(db, 'courses'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(100))),
@@ -105,7 +110,6 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
         getDocs(query(collection(db, 'exercises'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(100))),
         getDocs(query(collection(db, 'evaluations'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(100))),
         getDocs(query(collection(db, 'submissions'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(150))),
-        getDocs(query(collection(db, 'videos'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(100))),
         getDocs(query(collection(db, 'announcements'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(100))),
       ]);
 
@@ -175,6 +179,14 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
       setExercises(
         exSnap.docs.map((d) => {
           const data = d.data();
+          const rawBareme = Array.isArray(data.bareme) ? data.bareme : [];
+          const bareme: BaremeItem[] = rawBareme
+            .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
+            .map((b) => ({
+              label: String(b.label ?? '').trim(),
+              max_points: Number(b.max_points ?? 0),
+            }))
+            .filter((b) => b.label.length > 0 && Number.isFinite(b.max_points) && b.max_points > 0);
           return {
             id: d.id,
             class_id: String(data.class_id ?? ''),
@@ -183,6 +195,8 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
             instruction: String(data.instruction ?? ''),
             due_at: String(data.due_at ?? ''),
             attachment_url: (data.attachment_url as string | null) ?? null,
+            total_points: typeof data.total_points === 'number' && data.total_points > 0 ? data.total_points : undefined,
+            bareme: bareme.length > 0 ? bareme : undefined,
             created_at: timestampToIso(data.created_at),
           };
         }),
@@ -213,6 +227,33 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
       setSubmissions(
         sbsSnap.docs.map((d) => {
           const data = d.data();
+          const rawVerdict = data.ai_verdict;
+          const aiVerdict: Submission['ai_verdict'] =
+            rawVerdict === 'human' || rawVerdict === 'suspect' || rawVerdict === 'ai' || rawVerdict === 'insufficient'
+              ? rawVerdict
+              : null;
+          const rawConf = data.ai_confidence;
+          const aiConfidence: Submission['ai_confidence'] =
+            rawConf === 'low' || rawConf === 'moderate' || rawConf === 'high' ? rawConf : null;
+          const aiCriteria: AiCriterionScore[] = Array.isArray(data.ai_criteria)
+            ? data.ai_criteria
+                .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+                .map((c) => ({
+                  label: String(c.label ?? ''),
+                  score: Number(c.score ?? 0),
+                  max_points: Number(c.max_points ?? 0),
+                  comment: String(c.comment ?? ''),
+                }))
+            : [];
+          const aiForensicSignals: AiForensicSignal[] = Array.isArray(data.ai_forensic_signals)
+            ? data.ai_forensic_signals
+                .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+                .map((s) => ({
+                  label: String(s.label ?? ''),
+                  indicator: s.indicator === 'ai' || s.indicator === 'mixed' ? s.indicator : 'human',
+                  detail: String(s.detail ?? ''),
+                }))
+            : [];
           return {
             id: d.id,
             exercise_id: String(data.exercise_id ?? ''),
@@ -222,21 +263,16 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
             status: (data.status === 'graded' ? 'graded' : 'submitted') as Submission['status'],
             grade: typeof data.grade === 'number' ? data.grade : null,
             feedback: (data.feedback as string | null) ?? null,
-            created_at: timestampToIso(data.created_at),
-          };
-        }),
-      );
-
-      setVideos(
-        vidSnap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            teacher_id: String(data.teacher_id ?? ''),
-            class_id: (data.class_id as string | null) ?? null,
-            title: String(data.title ?? ''),
-            description: (data.description as string | null) ?? null,
-            url: String(data.url ?? ''),
+            ai_score: typeof data.ai_score === 'number' ? data.ai_score : null,
+            ai_verdict: aiVerdict,
+            ai_confidence: aiConfidence,
+            ai_reasons: Array.isArray(data.ai_reasons) ? data.ai_reasons.map((r) => String(r)) : undefined,
+            ai_suggested_grade: typeof data.ai_suggested_grade === 'number' ? data.ai_suggested_grade : null,
+            ai_feedback: (data.ai_feedback as string | null) ?? null,
+            ai_criteria: aiCriteria.length > 0 ? aiCriteria : undefined,
+            ai_forensic_signals: aiForensicSignals.length > 0 ? aiForensicSignals : undefined,
+            ai_handwriting_note: (data.ai_handwriting_note as string | null) ?? null,
+            ai_analyzed_at: (data.ai_analyzed_at as string | null) ?? null,
             created_at: timestampToIso(data.created_at),
           };
         }),
@@ -275,20 +311,8 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
   const pendingSubmissions = submissions.filter((item) => item.status === 'submitted');
   const myClassInfos = classes.filter((c) => myClassIds.includes(c.id));
 
-  const openFile = async (path: string, fileName?: string): Promise<void> => {
-    const url = await createSchoolFileUrl(path);
-    if (!url || !isSafeMediaUrl(url)) return;
-    const link = document.createElement('a');
-    link.href = url;
-    if (url.startsWith('data:')) {
-      link.download = sanitizeDownloadName(fileName, 'document');
-    } else {
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-    }
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+  const openFile = (path: string, fileName?: string): void => {
+    setReaderDoc({ path, title: fileName ?? 'Document' });
   };
 
   const deleteCourse = async (id: string): Promise<void> => {
@@ -339,18 +363,6 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
     }
   };
 
-  const deleteVideo = async (id: string): Promise<void> => {
-    const video = videos.find((item) => item.id === id);
-    if (!video || video.teacher_id !== profile.id) return;
-    try {
-      await deleteDoc(doc(db, 'videos', id));
-      if (video.url && !video.url.startsWith('http')) await removeSchoolFile(video.url);
-      setVideos((current) => current.filter((item) => item.id !== id));
-    } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `videos/${id}`);
-    }
-  };
-
   const deleteAnnouncement = async (id: string): Promise<void> => {
     const announcement = announcements.find((item) => item.id === id);
     if (!announcement || announcement.author_id !== profile.id) return;
@@ -362,24 +374,35 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
     }
   };
 
-  const saveReview = async (feedback: string): Promise<string | null> => {
+  const saveReview = async (feedback: string, grade: number | null): Promise<string | null> => {
     if (!reviewing) return null;
+    if (grade !== null && (!Number.isFinite(grade) || grade < 0 || grade > 20)) {
+      return 'La note doit être comprise entre 0 et 20.';
+    }
+    const cleanGrade = grade === null ? null : Math.round(grade * 4) / 4;
+    const cleanFeedback = feedback.trim() || null;
     try {
       await updateDoc(doc(db, 'submissions', reviewing.id), {
         status: 'graded',
-        feedback: feedback.trim() || null,
+        grade: cleanGrade,
+        feedback: cleanFeedback,
         updated_at: serverTimestamp(),
       });
       setSubmissions((current) =>
         current.map((item) =>
-          item.id === reviewing.id ? { ...item, status: 'graded', feedback: feedback.trim() || null } : item,
+          item.id === reviewing.id ? { ...item, status: 'graded', grade: cleanGrade, feedback: cleanFeedback } : item,
         ),
       );
       setReviewing(null);
       return null;
     } catch {
-      return 'Le commentaire n’a pas pu être enregistré.';
+      return 'La correction n’a pas pu être enregistrée.';
     }
+  };
+
+  const applyAiUpdate = (id: string, patch: Partial<Submission>): void => {
+    setSubmissions((current) => current.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+    setReviewing((current) => (current && current.id === id ? { ...current, ...patch } : current));
   };
 
   const availableClasses = myClassInfos.length > 0 ? myClassInfos : classes;
@@ -459,6 +482,7 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
     ),
     students: <StudentsScreen students={students} myClasses={myClassInfos} classNameOf={classNameOf} />,
     exercises: <ExercisesScreen exercises={exercises} currentUserId={profile.id} classNameOf={classNameOf} onNew={() => setShowExerciseForm(true)} onDelete={deleteExercise} onOpenFile={openFile} />,
+    quizzes: <QuizTeacherPanel profile={profile} classes={availableClasses} classNameOf={classNameOf} />,
     submissions: <SubmissionsScreen submissions={submissions} studentMap={studentMap} exercises={exercises} onReview={setReviewing} onOpenFile={openFile} />,
     evaluations: (
       <EvaluationsScreen
@@ -471,7 +495,6 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
         onOpenFile={openFile}
       />
     ),
-    videos: <VideosScreen videos={videos} currentUserId={profile.id} classNameOf={classNameOf} onNew={() => setShowVideoForm(true)} onDelete={deleteVideo} onOpenFile={openFile} />,
     announcements: <AnnouncementsScreen announcements={announcements} currentUserId={profile.id} onNew={() => setShowAnnouncementForm(true)} onDelete={deleteAnnouncement} />,
   };
 
@@ -529,14 +552,6 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
           onCreated={(created) => setEvaluations((current) => [created, ...current])}
         />
       )}
-      {showVideoForm && (
-        <VideoForm
-          classes={availableClasses}
-          teacherId={profile.id}
-          onClose={() => setShowVideoForm(false)}
-          onCreated={(created) => setVideos((current) => [created, ...current])}
-        />
-      )}
       {showAnnouncementForm && (
         <AnnouncementForm
           teacherId={profile.id}
@@ -550,10 +565,18 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
           allSubmissions={submissions}
           studentMap={studentMap}
           studentName={studentMap[reviewing.student_id]?.full_name ?? 'Élève'}
-          exerciseTitle={exercises.find((item) => item.id === reviewing.exercise_id)?.title ?? 'Exercice à rendre'}
+          exercise={exercises.find((item) => item.id === reviewing.exercise_id) ?? null}
           onClose={() => setReviewing(null)}
           onSave={saveReview}
+          onAiUpdated={(patch) => applyAiUpdate(reviewing.id, patch)}
           onOpenFile={openFile}
+        />
+      )}
+      {readerDoc && (
+        <DocumentViewer
+          path={readerDoc.path}
+          title={readerDoc.title}
+          onClose={() => setReaderDoc(null)}
         />
       )}
     </AppShell>
@@ -930,7 +953,9 @@ function OpenResourcesScreen({
                 <MetaLine items={[classNameOf(item.class_id), item.subject, formatDate(item.created_at)]} />
               </div>
               <h3>{item.title}</h3>
-              {item.description && <p>{item.description}</p>}
+              {item.description && (
+                <p><LatexText text={item.description} /></p>
+              )}
               {item.attachment_url && (
                 <div className="attach-card-media">
                   <AttachmentPreview path={item.attachment_url} label={item.attachment_name ?? item.title} />
@@ -941,9 +966,9 @@ function OpenResourcesScreen({
                   <button
                     className="link"
                     type="button"
-                    onClick={() => void onOpenFile(item.attachment_url!, item.attachment_name ?? item.title)}
+                    onClick={() => onOpenFile(item.attachment_url!, item.attachment_name ?? item.title)}
                   >
-                    Document joint <ExternalLink size={13} />
+                    <BookOpen size={13} /> Lire le document
                   </button>
                 ) : <span />}
                 {item.teacher_id === currentUserId && (
@@ -1077,7 +1102,9 @@ function EvaluationsScreen({
                 />
               </div>
               <h3>{item.title}</h3>
-              {item.description && <p>{item.description}</p>}
+              {item.description && (
+                <p><LatexText text={item.description} /></p>
+              )}
               {item.attachment_url && (
                 <div className="attach-card-media">
                   <AttachmentPreview path={item.attachment_url} label={item.attachment_name ?? item.title} />
@@ -1088,9 +1115,9 @@ function EvaluationsScreen({
                   <button
                     className="link"
                     type="button"
-                    onClick={() => void onOpenFile(item.attachment_url!, item.attachment_name ?? item.title)}
+                    onClick={() => onOpenFile(item.attachment_url!, item.attachment_name ?? item.title)}
                   >
-                    Sujet joint <ExternalLink size={13} />
+                    <BookOpen size={13} /> Lire le sujet
                   </button>
                 ) : <span />}
                 {item.teacher_id === currentUserId && (
@@ -1150,9 +1177,23 @@ function ExercisesScreen({
             <article className="card" key={item.id}>
               <div className="card-top">
                 <MetaLine items={[classNameOf(item.class_id), `Pour le ${formatDate(item.due_at)}`]} />
+                {typeof item.total_points === 'number' && <Badge tone="blue">/{item.total_points} pts</Badge>}
               </div>
               <h3>{item.title}</h3>
-              <p>{item.instruction}</p>
+              <p><LatexText text={item.instruction} /></p>
+              {item.bareme && item.bareme.length > 0 && (
+                <div className="bareme-compact">
+                  <strong>Barème ({item.total_points ?? item.bareme.reduce((s, b) => s + b.max_points, 0)} pts)</strong>
+                  <ul>
+                    {item.bareme.map((b, idx) => (
+                      <li key={idx}>
+                        <span>{b.label}</span>
+                        <span className="tabular-nums">{b.max_points} pts</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               {item.attachment_url && (
                 <div className="attach-card-media">
                   <AttachmentPreview path={item.attachment_url} label={item.title} />
@@ -1160,8 +1201,8 @@ function ExercisesScreen({
               )}
               <div className="card-actions">
                 {item.attachment_url ? (
-                  <button className="link" type="button" onClick={() => void onOpenFile(item.attachment_url!, item.title)}>
-                    Document joint <ExternalLink size={13} />
+                  <button className="link" type="button" onClick={() => onOpenFile(item.attachment_url!, item.title)}>
+                    <BookOpen size={13} /> Lire le document
                   </button>
                 ) : <span />}
                 {item.teacher_id === currentUserId && (
@@ -1228,11 +1269,15 @@ function SubmissionsScreen({
     () =>
       submissions.filter((item) => {
         const entry = analysisById[item.id];
+        const geminiFlag = item.ai_verdict === 'ai' || item.ai_verdict === 'suspect';
         return (
-          entry &&
-          (entry.report.verdict === 'ai' ||
-            entry.report.verdict === 'suspect' ||
-            entry.cohort.length > 0)
+          geminiFlag ||
+          Boolean(
+            entry &&
+              (entry.report.verdict === 'ai' ||
+                entry.report.verdict === 'suspect' ||
+                entry.cohort.length > 0),
+          )
         );
       }).length,
     [submissions, analysisById],
@@ -1242,11 +1287,15 @@ function SubmissionsScreen({
     if (filter === 'all') return true;
     if (filter === 'flagged') {
       const entry = analysisById[item.id];
-      return Boolean(
-        entry &&
-          (entry.report.verdict === 'ai' ||
-            entry.report.verdict === 'suspect' ||
-            entry.cohort.length > 0),
+      const geminiFlag = item.ai_verdict === 'ai' || item.ai_verdict === 'suspect';
+      return (
+        geminiFlag ||
+        Boolean(
+          entry &&
+            (entry.report.verdict === 'ai' ||
+              entry.report.verdict === 'suspect' ||
+              entry.cohort.length > 0),
+        )
       );
     }
     return item.status === filter;
@@ -1283,27 +1332,46 @@ function SubmissionsScreen({
         <div className="panel table-wrap">
           <table>
             <thead>
-              <tr><th>Élève</th><th>Exercice</th><th>Envoyé le</th><th>Détection IA</th><th>Statut</th><th className="table-actions-col">Actions</th></tr>
+              <tr><th>Élève</th><th>Exercice</th><th>Envoyé le</th><th>Détection IA</th><th>Note</th><th>Statut</th><th className="table-actions-col">Actions</th></tr>
             </thead>
             <tbody>
               {filtered.map((item) => {
                 const entry = analysisById[item.id];
+                const ex = exercises.find((e) => e.id === item.exercise_id);
+                const totalPts = ex?.total_points ?? 20;
+                const aiTone = item.ai_verdict === 'ai' ? 'red' : item.ai_verdict === 'suspect' ? 'amber' : 'green';
+                const aiLabel = item.ai_verdict === 'ai' ? 'IA probable' : item.ai_verdict === 'suspect' ? 'Suspect' : 'Humain';
                 return (
                   <tr key={item.id}>
                     <td><strong>{studentMap[item.student_id]?.full_name ?? 'Élève'}</strong></td>
                     <td>{titleOf(item.exercise_id)}</td>
                     <td>{formatDateTime(item.created_at)}</td>
                     <td>
-                      {entry ? (
+                      {typeof item.ai_score === 'number' && item.ai_verdict ? (
+                        <Badge tone={aiTone}>{aiLabel} · {item.ai_score}%</Badge>
+                      ) : entry ? (
                         <AiVerdictBadge report={entry.report} cohortCount={entry.cohort.length} />
                       ) : (
                         <Badge tone="gray">—</Badge>
                       )}
                     </td>
+                    <td className="tabular-nums">
+                      {typeof item.grade === 'number' ? (
+                        <strong>{item.grade}/20</strong>
+                      ) : typeof item.ai_suggested_grade === 'number' ? (
+                        <span className="muted" title="Note proposée par l’IA selon le barème">
+                          IA : {item.ai_suggested_grade}/{totalPts}
+                        </span>
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
+                    </td>
                     <td>{item.status === 'graded' ? <Badge tone="green">Traité</Badge> : <Badge tone="amber">À traiter</Badge>}</td>
                     <td className="table-actions">
                       {item.attachment_url && (
-                        <button className="btn btn-small" type="button" onClick={() => onOpenFile(item.attachment_url!)}>Fichier</button>
+                        <button className="btn btn-small" type="button" onClick={() => onOpenFile(item.attachment_url!, `Copie de ${studentMap[item.student_id]?.full_name ?? 'Élève'}`)}>
+                          <BookOpen size={13} /> Lire
+                        </button>
                       )}
                       <button className="btn btn-small btn-primary" type="button" onClick={() => onReview(item)}>
                         {item.status === 'graded' ? 'Modifier' : 'Traiter'}
@@ -1317,62 +1385,6 @@ function SubmissionsScreen({
         </div>
       )}
       {showAnalyzer && <AiAnalyzerModal onClose={() => setShowAnalyzer(false)} />}
-    </>
-  );
-}
-
-function VideosScreen({
-  videos,
-  currentUserId,
-  classNameOf,
-  onNew,
-  onDelete,
-  onOpenFile,
-}: {
-  videos: VideoItem[];
-  currentUserId: string;
-  classNameOf: (id: string | null) => string;
-  onNew: () => void;
-  onDelete: (id: string) => void;
-  onOpenFile: (path: string) => void;
-}) {
-  const [pendingDelete, setPendingDelete] = useState<VideoItem | null>(null);
-  return (
-    <>
-      <PageHeader
-        title="Vidéos"
-        action={<button className="btn btn-primary" type="button" onClick={onNew}><Plus size={15} /> Ajouter une vidéo</button>}
-      />
-      {videos.length === 0 ? (
-        <EmptyState icon={<IconPlayScreen size={24} />} title="Aucune vidéo" />
-      ) : (
-        <div className="cards">
-          {videos.map((item) => (
-            <article className="card" key={item.id}>
-              <div className="card-top">
-                <MetaLine items={[classNameOf(item.class_id), formatDate(item.created_at)]} />
-              </div>
-              <h3>{item.title}</h3>
-              {item.description && <p>{item.description}</p>}
-              <div className="card-actions">
-                <button className="btn btn-small" type="button" onClick={() => onOpenFile(item.url)}>Ouvrir</button>
-                {item.teacher_id === currentUserId && (
-                  <button className="btn btn-danger btn-small" type="button" onClick={() => setPendingDelete(item)}>Supprimer</button>
-                )}
-              </div>
-            </article>
-          ))}
-        </div>
-      )}
-      <ConfirmDialog
-        open={pendingDelete !== null}
-        title="Supprimer la vidéo"
-        message="Suppression définitive de la vidéo et de son fichier."
-        confirmLabel="Supprimer"
-        danger
-        onConfirm={() => { if (!pendingDelete) return; onDelete(pendingDelete.id); setPendingDelete(null); }}
-        onClose={() => setPendingDelete(null)}
-      />
     </>
   );
 }
@@ -1528,7 +1540,7 @@ function OpenResourceForm({
         <Field label="Description" hint="facultatif">
           <textarea rows={3} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Contenu ou chapitres…" />
         </Field>
-        <Field label="Fichier" hint="PDF/Word ≤ 550 Ko ou image">
+        <Field label="Fichier" hint="PDF, Word ou image">
           <input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx" onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
         </Field>
         <Field label="Ou lien document" hint="facultatif">
@@ -1658,7 +1670,7 @@ function EvaluationForm({
         <Field label="Consigne / barème" hint="facultatif">
           <textarea rows={3} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Durée, barème, notes internes…" />
         </Field>
-        <Field label="Fichier" hint="PDF/Word ≤ 550 Ko ou image">
+        <Field label="Fichier" hint="PDF, Word ou image">
           <input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx" onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
         </Field>
         <Field label="Ou lien document" hint="facultatif">
@@ -1680,15 +1692,46 @@ function ExerciseForm({ classes, teacherId, onClose, onCreated }: { classes: Cla
   const [instruction, setInstruction] = useState('');
   const [classId, setClassId] = useState(classes[0]?.id ?? '');
   const [dueAt, setDueAt] = useState('');
+  const [bareme, setBareme] = useState<BaremeItem[]>([
+    { label: 'Exactitude du raisonnement', max_points: 10 },
+    { label: 'Rigueur des calculs et formules', max_points: 6 },
+    { label: 'Présentation et clarté', max_points: 4 },
+  ]);
   const [file, setFile] = useState<File | null>(null);
   const [linkUrl, setLinkUrl] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const totalPoints = useMemo(
+    () => Math.round(bareme.reduce((sum, row) => sum + (Number.isFinite(row.max_points) && row.max_points > 0 ? row.max_points : 0), 0) * 4) / 4,
+    [bareme],
+  );
+
+  const addCriterion = (): void => {
+    if (bareme.length >= 15) return;
+    setBareme((cur) => [...cur, { label: '', max_points: 2 }]);
+  };
+
+  const updateCriterion = (index: number, patch: Partial<BaremeItem>): void => {
+    setBareme((cur) => cur.map((row, idx) => (idx === index ? { ...row, ...patch } : row)));
+  };
+
+  const removeCriterion = (index: number): void => {
+    setBareme((cur) => cur.filter((_, idx) => idx !== index));
+  };
+
   const submit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
     if (!dueAt || !classId) {
       setError(!dueAt ? 'Choisissez une échéance.' : 'Choisissez une classe.');
+      return;
+    }
+    const cleanBareme = bareme
+      .map((b) => ({ label: b.label.trim().slice(0, 120), max_points: Math.round(Number(b.max_points) * 4) / 4 }))
+      .filter((b) => b.label.length > 0 && Number.isFinite(b.max_points) && b.max_points > 0);
+    const computedTotal = Math.round(cleanBareme.reduce((sum, b) => sum + b.max_points, 0) * 4) / 4;
+    if (cleanBareme.length > 0 && (computedTotal < 1 || computedTotal > 100)) {
+      setError('Le total du barème doit être compris entre 1 et 100 points.');
       return;
     }
     setBusy(true);
@@ -1704,16 +1747,23 @@ function ExerciseForm({ classes, teacherId, onClose, onCreated }: { classes: Cla
       attachmentPath = uploaded.path;
     }
     const isoDue = new Date(dueAt).toISOString();
+    const docData: Record<string, unknown> = {
+      class_id: classId,
+      teacher_id: teacherId,
+      title: title.trim(),
+      instruction: instruction.trim(),
+      due_at: isoDue,
+      attachment_url: attachmentPath,
+      created_at: serverTimestamp(),
+    };
+    if (cleanBareme.length > 0) {
+      docData.total_points = computedTotal;
+      docData.bareme = cleanBareme;
+    } else {
+      docData.total_points = 20;
+    }
     try {
-      const docRef = await addDoc(collection(db, 'exercises'), {
-        class_id: classId,
-        teacher_id: teacherId,
-        title: title.trim(),
-        instruction: instruction.trim(),
-        due_at: isoDue,
-        attachment_url: attachmentPath,
-        created_at: serverTimestamp(),
-      });
+      const docRef = await addDoc(collection(db, 'exercises'), docData);
       onCreated({
         id: docRef.id,
         class_id: classId,
@@ -1722,6 +1772,8 @@ function ExerciseForm({ classes, teacherId, onClose, onCreated }: { classes: Cla
         instruction: instruction.trim(),
         due_at: isoDue,
         attachment_url: attachmentPath,
+        total_points: cleanBareme.length > 0 ? computedTotal : 20,
+        bareme: cleanBareme.length > 0 ? cleanBareme : undefined,
         created_at: new Date().toISOString(),
       });
       onClose();
@@ -1734,10 +1786,18 @@ function ExerciseForm({ classes, teacherId, onClose, onCreated }: { classes: Cla
   };
 
   return (
-    <Modal title="Nouvel exercice à rendre" onClose={onClose}>
+    <Modal title="Nouvel exercice à rendre" onClose={onClose} wide>
       <form onSubmit={submit}>
         <Field label="Titre"><input required value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Ex. Devoir de physique n°2" /></Field>
-        <Field label="Consigne"><textarea required rows={4} value={instruction} onChange={(event) => setInstruction(event.target.value)} placeholder="Instructions détaillées…" /></Field>
+        <Field label="Consigne" hint="LaTeX accepté : $x^2$, $$\\frac{a}{b}$$">
+          <textarea required rows={4} value={instruction} onChange={(event) => setInstruction(event.target.value)} placeholder="Instructions détaillées… Ex. Résoudre $x^2 - 4 = 0$." />
+        </Field>
+        {instruction.includes('$') && (
+          <div className="quiz-latex-preview" style={{ marginBottom: 14 }}>
+            <small className="muted">Aperçu LaTeX :</small>
+            <LatexText text={instruction} />
+          </div>
+        )}
         <div className="form-grid">
           <Field label="Classe">
             <select value={classId} onChange={(event) => setClassId(event.target.value)}>
@@ -1746,95 +1806,54 @@ function ExerciseForm({ classes, teacherId, onClose, onCreated }: { classes: Cla
           </Field>
           <Field label="Échéance"><input required type="datetime-local" value={dueAt} onChange={(event) => setDueAt(event.target.value)} /></Field>
         </div>
-        <Field label="Fichier" hint="PDF/Word ≤ 550 Ko ou image">
+
+        <div className="bareme-editor">
+          <div className="panel-head" style={{ marginBottom: 8 }}>
+            <strong>Barème de notation ({totalPoints} pts)</strong>
+            <button className="btn btn-small" type="button" onClick={addCriterion} disabled={bareme.length >= 15}>
+              <Plus size={13} /> Critère
+            </button>
+          </div>
+          {bareme.length === 0 ? (
+            <small className="muted">Aucun critère détaillé — notation libre sur 20 points.</small>
+          ) : (
+            bareme.map((row, idx) => (
+              <div className="bareme-row" key={idx}>
+                <input
+                  value={row.label}
+                  onChange={(event) => updateCriterion(idx, { label: event.target.value })}
+                  placeholder="Ex. Méthode et justification"
+                  aria-label={`Critère ${idx + 1}`}
+                />
+                <input
+                  type="number"
+                  min={0.5}
+                  max={100}
+                  step={0.5}
+                  value={row.max_points}
+                  onChange={(event) => updateCriterion(idx, { max_points: Number(event.target.value) })}
+                  aria-label={`Points critère ${idx + 1}`}
+                />
+                <button
+                  className="icon-btn"
+                  type="button"
+                  aria-label="Retirer ce critère"
+                  onClick={() => removeCriterion(idx)}
+                >
+                  <Trash2 size={15} />
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+
+        <Field label="Fichier" hint="PDF, Word ou image">
           <input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx" onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
         </Field>
         <Field label="Ou lien document" hint="facultatif">
           <input value={linkUrl} onChange={(event) => setLinkUrl(event.target.value)} placeholder="https://…" />
         </Field>
         {file && <small className="file-chip"><span>{file.name}</span></small>}
-        {error && <div className="form-error">{error}</div>}
-        <div className="modal-actions">
-          <button className="btn" type="button" onClick={onClose} disabled={busy}>Annuler</button>
-          <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? 'Publication…' : 'Publier'}</button>
-        </div>
-      </form>
-    </Modal>
-  );
-}
-
-function VideoForm({ classes, teacherId, onClose, onCreated }: { classes: ClassInfo[]; teacherId: string; onClose: () => void; onCreated: (item: VideoItem) => void }) {
-  const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
-  const [file, setFile] = useState<File | null>(null);
-  const [videoUrl, setVideoUrl] = useState('');
-  const [classId, setClassId] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const submit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
-    event.preventDefault();
-    if (!file && !videoUrl.trim()) {
-      setError('Ajoutez une vidéo MP4 ou un lien vidéo.');
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    let urlValue = videoUrl.trim();
-    if (file) {
-      const uploaded = await uploadSchoolFile(file, 'videos', teacherId);
-      if (uploaded.error || !uploaded.path) {
-        setBusy(false);
-        setError(uploaded.error ?? 'La vidéo n’a pas pu être envoyée.');
-        return;
-      }
-      urlValue = uploaded.path;
-    }
-    try {
-      const docRef = await addDoc(collection(db, 'videos'), {
-        teacher_id: teacherId,
-        class_id: classId || null,
-        title: title.trim(),
-        description: description.trim() || null,
-        url: urlValue,
-        created_at: serverTimestamp(),
-      });
-      onCreated({
-        id: docRef.id,
-        teacher_id: teacherId,
-        class_id: classId || null,
-        title: title.trim(),
-        description: description.trim() || null,
-        url: urlValue,
-        created_at: new Date().toISOString(),
-      });
-      onClose();
-    } catch {
-      if (file) await removeSchoolFile(urlValue);
-      setError('La vidéo n’a pas pu être publiée. Réessayez.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Modal title="Ajouter une vidéo" onClose={onClose}>
-      <form onSubmit={submit}>
-        <Field label="Titre"><input required value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Titre de la séance…" /></Field>
-        <Field label="Description" hint="facultatif"><textarea rows={3} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Notions abordées…" /></Field>
-        <Field label="Fichier MP4">
-          <input type="file" accept="video/mp4,.mp4" onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
-        </Field>
-        <Field label="Ou lien vidéo (https://…)">
-          <input value={videoUrl} onChange={(event) => setVideoUrl(event.target.value)} placeholder="https://…" />
-        </Field>
-        {file && <small className="file-chip"><span>{file.name}</span></small>}
-        <Field label="Classe destinataire">
-          <select value={classId} onChange={(event) => setClassId(event.target.value)}>
-            <option value="">Toutes les classes</option>
-            {classes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
-        </Field>
         {error && <div className="form-error">{error}</div>}
         <div className="modal-actions">
           <button className="btn" type="button" onClick={onClose} disabled={busy}>Annuler</button>
@@ -1896,26 +1915,40 @@ function ReviewForm({
   allSubmissions,
   studentMap,
   studentName,
-  exerciseTitle,
+  exercise,
   onClose,
   onSave,
+  onAiUpdated,
   onOpenFile,
 }: {
   submission: Submission;
   allSubmissions: Submission[];
   studentMap: StudentsMap;
   studentName: string;
-  exerciseTitle: string;
+  exercise: Exercise | null;
   onClose: () => void;
-  onSave: (feedback: string) => Promise<string | null>;
-  onOpenFile: (path: string) => void;
+  onSave: (feedback: string, grade: number | null) => Promise<string | null>;
+  onAiUpdated: (patch: Partial<Submission>) => void;
+  onOpenFile: (path: string, fileName?: string) => void;
 }) {
+  const exerciseTitle = exercise?.title ?? 'Exercice à rendre';
+  const totalPoints = exercise?.total_points ?? 20;
+  const normalizedAiGradeOn20 =
+    typeof submission.ai_suggested_grade === 'number' && totalPoints > 0
+      ? Math.round((submission.ai_suggested_grade / totalPoints) * 20 * 4) / 4
+      : null;
+
   const [feedback, setFeedback] = useState(submission.feedback ?? '');
+  const [gradeInput, setGradeInput] = useState(
+    typeof submission.grade === 'number' ? String(submission.grade) : '',
+  );
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [extractedText, setExtractedText] = useState<string | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
 
   const combinedText = [submission.note ?? '', extractedText ?? ''].filter(Boolean).join('\n\n');
   const report = useMemo(() => analyzeSubmissionText(combinedText), [combinedText]);
@@ -1943,54 +1976,276 @@ function ReviewForm({
     setExtractedText(res.text);
   };
 
+  const runGeminiAnalysis = async (): Promise<void> => {
+    if (aiBusy) return;
+    setAiBusy(true);
+    setAiError(null);
+    try {
+      let attachmentPayload: { mimeType: string; dataBase64: string; name?: string } | null = null;
+      if (submission.attachment_url) {
+        const fetched = await storedAttachmentToBase64(submission.attachment_url);
+        if (
+          fetched &&
+          (fetched.mimeType.startsWith('image/') || fetched.mimeType === 'application/pdf')
+        ) {
+          attachmentPayload = fetched;
+        }
+      }
+      const res = await requestSubmissionAnalysis({
+        exerciseTitle,
+        exerciseInstruction: exercise?.instruction ?? '',
+        bareme: exercise?.bareme ?? [],
+        totalPoints,
+        studentText: combinedText || undefined,
+        attachment: attachmentPayload,
+        heuristicSummary: combinedText
+          ? {
+              score: report.score,
+              verdict: report.verdict,
+              reasons: report.reasons,
+              cohortMaxSimilarity: cohortMatches[0]?.similarity ?? 0,
+            }
+          : null,
+      });
+
+      const patchData = {
+        ai_score: Math.max(0, Math.min(100, Math.round(res.ai_detection.score))),
+        ai_verdict: res.ai_detection.verdict,
+        ai_confidence: res.ai_detection.confidence,
+        ai_reasons: (res.ai_detection.reasons ?? []).slice(0, 8),
+        ai_suggested_grade: Math.max(0, Math.min(100, Number(res.grading.suggested_grade))),
+        ai_feedback: (res.grading.feedback ?? '').slice(0, 4000) || null,
+        ai_criteria: (res.grading.criteria_scores ?? []).slice(0, 15),
+        ai_forensic_signals: (res.ai_detection.forensic_signals ?? []).slice(0, 10),
+        ai_handwriting_note: res.ai_detection.handwriting_note ? res.ai_detection.handwriting_note.slice(0, 1000) : null,
+        ai_analyzed_at: res.analyzed_at || new Date().toISOString(),
+      };
+
+      await updateDoc(doc(db, 'submissions', submission.id), {
+        ...patchData,
+        updated_at: serverTimestamp(),
+      });
+      onAiUpdated(patchData);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'L’analyse IA a échoué.');
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const applyAiSuggestion = (): void => {
+    if (normalizedAiGradeOn20 !== null) {
+      setGradeInput(String(normalizedAiGradeOn20));
+    }
+    if (submission.ai_feedback && !feedback.trim()) {
+      setFeedback(submission.ai_feedback);
+    }
+  };
+
   const submit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
+    const raw = gradeInput.trim().replace(',', '.');
+    const parsedGrade = raw === '' ? null : Number(raw);
+    if (parsedGrade !== null && (!Number.isFinite(parsedGrade) || parsedGrade < 0 || parsedGrade > 20)) {
+      setError('Saisissez une note valide entre 0 et 20.');
+      return;
+    }
     setBusy(true);
-    const message = await onSave(feedback);
+    setError(null);
+    const message = await onSave(feedback, parsedGrade);
     setBusy(false);
     if (message) setError(message);
   };
 
+  const aiTone = submission.ai_verdict === 'ai' ? 'red' : submission.ai_verdict === 'suspect' ? 'amber' : 'green';
+
   return (
     <Modal title="Correction du rendu" onClose={onClose} wide>
       <p className="modal-sub">{studentName} · {exerciseTitle}</p>
-      {submission.note && <div className="note-box">« {submission.note} »</div>}
+      {submission.note && (
+        <div className="note-box">
+          <LatexText text={submission.note} />
+        </div>
+      )}
       {submission.attachment_url && (
         <>
           <div className="attach-card-media">
             <AttachmentPreview path={submission.attachment_url} label={`Copie de ${studentName}`} />
           </div>
           <div className="ai-attachment-bar">
-            <button className="link" type="button" onClick={() => onOpenFile(submission.attachment_url!)}>
-              Ouvrir la copie jointe <ExternalLink size={13} />
-            </button>
             <button
-              className="btn btn-small"
+              className="link"
               type="button"
-              disabled={scanning}
-              onClick={() => void scanAttachment()}
+              onClick={() => onOpenFile(submission.attachment_url!, `Copie de ${studentName}`)}
             >
-              <FileSearch size={13} /> {scanning ? 'Lecture…' : extractedText ? 'Fichier analysé' : 'Analyser le fichier joint'}
+              <BookOpen size={13} /> Lire la copie dans le lecteur interne
             </button>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                className="btn btn-small"
+                type="button"
+                disabled={scanning}
+                onClick={() => void scanAttachment()}
+              >
+                <FileSearch size={13} /> {scanning ? 'Lecture…' : extractedText ? 'Texte extrait' : 'Extraire le texte'}
+              </button>
+              <button
+                className="btn btn-small btn-primary"
+                type="button"
+                disabled={aiBusy}
+                onClick={() => void runGeminiAnalysis()}
+              >
+                <Sparkles size={13} /> {aiBusy ? 'Analyse IA…' : submission.ai_analyzed_at ? 'Relancer l’analyse IA' : 'Lancer l’analyse IA & barème'}
+              </button>
+            </div>
           </div>
         </>
       )}
-      {scanError && <div className="form-error" role="alert">{scanError}</div>}
+      {!submission.attachment_url && (
+        <div className="ai-attachment-bar">
+          <span className="muted" style={{ fontSize: 12.5 }}>Rendu texte uniquement</span>
+          <button
+            className="btn btn-small btn-primary"
+            type="button"
+            disabled={aiBusy || !combinedText}
+            onClick={() => void runGeminiAnalysis()}
+          >
+            <Sparkles size={13} /> {aiBusy ? 'Analyse IA…' : submission.ai_analyzed_at ? 'Relancer l’analyse IA' : 'Lancer l’analyse IA & barème'}
+          </button>
+        </div>
+      )}
 
-      <AiDetectionPanel
-        report={report}
-        cohortMatches={cohortMatches}
-        studentNameOf={(id) => studentMap[id]?.full_name ?? 'Élève'}
-      />
+      {scanError && <div className="form-error" role="alert">{scanError}</div>}
+      {aiError && <div className="form-error" role="alert">{aiError}</div>}
+
+      {submission.ai_analyzed_at && (
+        <div className="ai-gemini-card">
+          <div className="ai-panel-head">
+            <div className="ai-score-block">
+              <div className={`ai-score-value tone-${aiTone}`}>
+                {submission.ai_score ?? 0}%
+              </div>
+              <div>
+                <strong>Détection IA approfondie (forensique + vision)</strong>
+                <small>
+                  Verdict :{' '}
+                  {submission.ai_verdict === 'ai'
+                    ? 'Probablement généré par IA'
+                    : submission.ai_verdict === 'suspect'
+                      ? 'Indice mixte / suspect'
+                      : 'Rédaction humaine probable'}
+                  {submission.ai_confidence ? ` · Confiance : ${submission.ai_confidence}` : ''}
+                </small>
+              </div>
+            </div>
+            {typeof submission.ai_suggested_grade === 'number' && (
+              <Badge tone="blue">
+                Note IA : {submission.ai_suggested_grade}/{totalPoints}
+                {totalPoints !== 20 && normalizedAiGradeOn20 !== null ? ` (${normalizedAiGradeOn20}/20)` : ''}
+              </Badge>
+            )}
+          </div>
+
+          {submission.ai_handwriting_note && (
+            <div className="note-box" style={{ marginBottom: 0 }}>
+              <strong><ShieldAlert size={13} style={{ verticalAlign: 'middle', marginRight: 5 }} />Analyse manuscrit / photo :</strong>{' '}
+              {submission.ai_handwriting_note}
+            </div>
+          )}
+
+          {submission.ai_reasons && submission.ai_reasons.length > 0 && (
+            <ul className="ai-reasons">
+              {submission.ai_reasons.map((r, i) => <li key={i}>{r}</li>)}
+            </ul>
+          )}
+
+          {submission.ai_forensic_signals && submission.ai_forensic_signals.length > 0 && (
+            <div className="ai-forensic-list">
+              {submission.ai_forensic_signals.map((sig, i) => (
+                <div className="ai-forensic-row" key={i}>
+                  <Badge tone={sig.indicator === 'ai' ? 'red' : sig.indicator === 'mixed' ? 'amber' : 'green'}>
+                    {sig.label}
+                  </Badge>
+                  <span>{sig.detail}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {submission.ai_criteria && submission.ai_criteria.length > 0 && (
+            <div className="ai-criteria-table">
+              <strong>Détail du barème proposé par l’IA</strong>
+              <ul>
+                {submission.ai_criteria.map((c, i) => (
+                  <li key={i}>
+                    <div>
+                      <strong>{c.label}</strong>
+                      {c.comment && <small><LatexText text={c.comment} /></small>}
+                    </div>
+                    <span className="tabular-nums"><strong>{c.score}</strong> / {c.max_points}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {submission.ai_feedback && (
+            <div className="note-box" style={{ marginBottom: 0 }}>
+              <strong>Appréciation suggérée :</strong>
+              <div style={{ marginTop: 4 }}><LatexText text={submission.ai_feedback} /></div>
+            </div>
+          )}
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button className="btn btn-small" type="button" onClick={applyAiSuggestion}>
+              <CheckCircle2 size={13} /> Appliquer la note et l’appréciation IA
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div style={{ marginTop: 12 }}>
+        <AiDetectionPanel
+          report={report}
+          cohortMatches={cohortMatches}
+          studentNameOf={(id) => studentMap[id]?.full_name ?? 'Élève'}
+        />
+      </div>
 
       <form onSubmit={submit} style={{ marginTop: 14 }}>
-        <Field label="Commentaire de correction">
+        <div className="form-grid">
+          <Field label="Note finale (/20)" hint="laisser vide pour ne pas noter">
+            <input
+              type="number"
+              min={0}
+              max={20}
+              step={0.25}
+              value={gradeInput}
+              onChange={(event) => setGradeInput(event.target.value)}
+              placeholder="Ex. 15.5"
+            />
+          </Field>
+          <div className="field">
+            <span className="field-label">Barème de l’exercice</span>
+            <div className="note-box" style={{ marginBottom: 0, padding: '8px 12px' }}>
+              {exercise?.bareme && exercise.bareme.length > 0
+                ? `${exercise.bareme.length} critères · total /${totalPoints} pts`
+                : `Notation sur ${totalPoints} pts`}
+            </div>
+          </div>
+        </div>
+        <Field label="Commentaire de correction" hint="LaTeX accepté">
           <textarea rows={4} value={feedback} onChange={(event) => setFeedback(event.target.value)} placeholder="Appréciation et conseils pour l’élève…" />
         </Field>
+        {feedback.includes('$') && (
+          <div className="quiz-latex-preview" style={{ marginBottom: 12 }}>
+            <LatexText text={feedback} />
+          </div>
+        )}
         {error && <div className="form-error">{error}</div>}
         <div className="modal-actions">
           <button className="btn" type="button" onClick={onClose} disabled={busy}>Annuler</button>
-          <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? 'Enregistrement…' : 'Marquer comme traité'}</button>
+          <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? 'Enregistrement…' : 'Valider la correction'}</button>
         </div>
       </form>
     </Modal>

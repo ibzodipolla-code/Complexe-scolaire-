@@ -214,7 +214,7 @@ function AccountTab({ profile }: { profile: Profile }) {
   const hasCustomWebp = isWebpAvatar(profile.avatar);
 
   const avatarSubtitle = hasCustomWebp
-    ? 'Image personnelle (WebP)'
+    ? 'Image personnelle'
     : 'Logo par défaut';
 
   const handleImagePick = (event: ChangeEvent<HTMLInputElement>): void => {
@@ -233,10 +233,9 @@ function AccountTab({ profile }: { profile: Profile }) {
           setAvatarErr(error);
           return;
         }
-        const kb = (compressed.byteLength / 1024).toFixed(1).replace('.', ',');
-        setAvatarMsg(`Logo mis à jour (${kb} Ko en WebP).`);
+        setAvatarMsg('Logo mis à jour.');
       } catch (e) {
-        setAvatarErr(e instanceof Error ? e.message : 'L’image n’a pas pu être compressée.');
+        setAvatarErr(e instanceof Error ? e.message : 'L’image n’a pas pu être enregistrée.');
       } finally {
         setAvatarBusy(false);
       }
@@ -286,7 +285,7 @@ function AccountTab({ profile }: { profile: Profile }) {
               disabled={avatarBusy}
               onClick={() => fileInputRef.current?.click()}
             >
-              <Upload size={14} /> {avatarBusy ? 'Compression WebP…' : 'Changer par une image'}
+              <Upload size={14} /> {avatarBusy ? 'Enregistrement…' : 'Changer par une image'}
             </button>
             <input
               ref={fileInputRef}

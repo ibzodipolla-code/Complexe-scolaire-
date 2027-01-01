@@ -1,34 +1,40 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { addDoc, collection, getDocs, limit, orderBy, query, serverTimestamp, where } from 'firebase/firestore';
-import { ArrowRight, Download, ExternalLink, Play } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { addDoc, collection, doc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+import { ArrowRight, Camera, Eye, Upload } from 'lucide-react';
 import SettingsScreen from '@/SettingsScreen';
 import Mailbox from '@/Mailbox';
 import AppShell, { type NavEntry } from '@/AppShell';
 import { AttachmentPreview } from '@/components/AttachmentPreview';
+import { CameraCaptureModal } from '@/components/CameraCaptureModal';
+import { DocumentViewer } from '@/components/DocumentViewer';
+import { LatexText } from '@/components/LatexText';
+import { QuizStudentPanel } from '@/components/QuizStudentPanel';
 import { Badge, EmptyState, FilterTabs, KpiStrip, MetaLine, Modal, PageHeader, SearchBar } from '@/components/ui';
+import { requestSubmissionAnalysis, storedAttachmentToBase64 } from '@/lib/aiClient';
+import { analyzeSubmissionText } from '@/lib/aiDetector';
 import { db, FIRESTORE_EPOCH, handleFirestoreError, OperationType, timestampToIso } from '@/lib/firebase';
 import { fetchStudentMailRecipients, type MailRecipient } from '@/lib/mail';
-import { createSchoolFileUrl, isSafeMediaUrl, removeSchoolFile, sanitizeDownloadName, uploadSchoolFile } from '@/lib/storage';
+import { removeSchoolFile, uploadSchoolFile } from '@/lib/storage';
 import { useSettings } from '@/lib/settings';
 import {
   formatDate,
   formatDateTime,
   identifierOf,
   type Announcement,
+  type BaremeItem,
   type CourseItem,
   type Exercise,
   type PracticeExercise,
   type Profile,
   type Submission,
-  type VideoItem,
 } from '@/types';
 import {
   IconBookCourse,
-  IconFilm,
   IconMail,
   IconNotebook,
   IconOpenBook,
   IconPaperPlane,
+  IconQuiz,
   IconSpeaker,
   IconSunrise,
 } from '@/icons';
@@ -38,9 +44,9 @@ const nav: NavEntry[] = [
   { id: 'mailbox', label: 'Boîte mail', icon: <IconMail /> },
   { id: 'courses', label: 'Cours', icon: <IconBookCourse /> },
   { id: 'practice', label: 'Exercices', icon: <IconOpenBook /> },
+  { id: 'quizzes', label: 'Quiz', icon: <IconQuiz /> },
   { id: 'exercises', label: 'Exercices à rendre', icon: <IconNotebook /> },
   { id: 'submissions', label: 'Mes rendus', icon: <IconPaperPlane /> },
-  { id: 'videos', label: 'Vidéos', icon: <IconFilm /> },
   { id: 'announcements', label: 'Annonces', icon: <IconSpeaker /> },
 ];
 
@@ -60,27 +66,14 @@ export default function StudentApp({ profile }: { profile: Profile }) {
   const [practiceExercises, setPracticeExercises] = useState<PracticeExercise[]>([]);
   const [exercises, setExercises] = useState<Exercise[]>([]);
   const [submissions, setSubmissions] = useState<Submission[]>([]);
-  const [videos, setVideos] = useState<VideoItem[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [mailRecipients, setMailRecipients] = useState<MailRecipient[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState<SubmitState>(null);
-  const [playing, setPlaying] = useState<VideoItem | null>(null);
-  const [playingUrl, setPlayingUrl] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!playing) {
-      setPlayingUrl(null);
-      return;
-    }
-    let alive = true;
-    void createSchoolFileUrl(playing.url).then((url) => {
-      if (alive) setPlayingUrl(url);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [playing]);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [readerDoc, setReaderDoc] = useState<{ path: string; title: string } | null>(null);
+  const mobileCameraRef = useRef<HTMLInputElement | null>(null);
+  const fileUploadRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!profile.class_id) {
@@ -89,13 +82,11 @@ export default function StudentApp({ profile }: { profile: Profile }) {
     }
     const load = async (): Promise<void> => {
       try {
-        const [crsSnap, pracSnap, exSnap, subSnap, vidAllSnap, vidClassSnap, annSnap, recipients] = await Promise.all([
+        const [crsSnap, pracSnap, exSnap, subSnap, annSnap, recipients] = await Promise.all([
           getDocs(query(collection(db, 'courses'), where('class_id', '==', profile.class_id), limit(100))),
           getDocs(query(collection(db, 'practice_exercises'), where('class_id', '==', profile.class_id), limit(100))),
           getDocs(query(collection(db, 'exercises'), where('class_id', '==', profile.class_id), limit(100))),
           getDocs(query(collection(db, 'submissions'), where('student_id', '==', profile.id), limit(100))),
-          getDocs(query(collection(db, 'videos'), where('class_id', '==', null), limit(100))),
-          getDocs(query(collection(db, 'videos'), where('class_id', '==', profile.class_id), limit(100))),
           getDocs(query(collection(db, 'announcements'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(100))),
           fetchStudentMailRecipients(profile.class_id),
         ]);
@@ -151,6 +142,8 @@ export default function StudentApp({ profile }: { profile: Profile }) {
                 instruction: String(data.instruction ?? ''),
                 due_at: String(data.due_at ?? ''),
                 attachment_url: (data.attachment_url as string | null) ?? null,
+                total_points: typeof data.total_points === 'number' ? data.total_points : 20,
+                bareme: Array.isArray(data.bareme) ? (data.bareme as BaremeItem[]) : undefined,
                 created_at: timestampToIso(data.created_at),
               };
             })
@@ -175,21 +168,6 @@ export default function StudentApp({ profile }: { profile: Profile }) {
             })
             .sort((a, b) => b.created_at.localeCompare(a.created_at)),
         );
-
-        const videoMap = new Map<string, VideoItem>();
-        for (const d of [...vidAllSnap.docs, ...vidClassSnap.docs]) {
-          const data = d.data();
-          videoMap.set(d.id, {
-            id: d.id,
-            teacher_id: String(data.teacher_id ?? ''),
-            class_id: (data.class_id as string | null) ?? null,
-            title: String(data.title ?? ''),
-            description: (data.description as string | null) ?? null,
-            url: String(data.url ?? ''),
-            created_at: timestampToIso(data.created_at),
-          });
-        }
-        setVideos([...videoMap.values()].sort((a, b) => b.created_at.localeCompare(a.created_at)));
 
         setAnnouncements(
           annSnap.docs.map((d) => {
@@ -224,8 +202,51 @@ export default function StudentApp({ profile }: { profile: Profile }) {
     setSubmitting(null);
   };
 
+  const runBackgroundAiAnalysis = async (
+    submissionId: string,
+    exercise: Exercise,
+    noteText: string | null,
+    filePath: string | null,
+  ): Promise<void> => {
+    try {
+      const attachment = filePath ? await storedAttachmentToBase64(filePath) : null;
+      const heuristic = noteText ? analyzeSubmissionText(noteText) : null;
+      if (!noteText && !attachment) return;
+      const result = await requestSubmissionAnalysis({
+        exerciseTitle: exercise.title,
+        exerciseInstruction: exercise.instruction,
+        bareme: exercise.bareme ?? [],
+        totalPoints: exercise.total_points ?? 20,
+        studentText: noteText ?? undefined,
+        attachment,
+        heuristicSummary: heuristic
+          ? { score: heuristic.score, verdict: heuristic.verdictLabel, reasons: heuristic.reasons }
+          : null,
+      });
+      await updateDoc(doc(db, 'submissions', submissionId), {
+        ai_score: result.ai_detection.score,
+        ai_verdict: result.ai_detection.verdict,
+        ai_confidence: result.ai_detection.confidence,
+        ai_reasons: result.ai_detection.reasons.slice(0, 8),
+        ai_suggested_grade: result.grading.suggested_grade,
+        ai_feedback: result.grading.feedback.slice(0, 4000),
+        ai_criteria: result.grading.criteria_scores.slice(0, 15),
+        ai_forensic_signals: result.ai_detection.forensic_signals.slice(0, 10),
+        ai_handwriting_note: (result.ai_detection.handwriting_note ?? '').slice(0, 1000) || null,
+        ai_analyzed_at: result.analyzed_at,
+        updated_at: serverTimestamp(),
+      });
+    } catch {
+      /* Silent fallback: submission is already safely saved; teacher can trigger AI analysis manually. */
+    }
+  };
+
   const sendSubmission = async (): Promise<void> => {
     if (!submitting) return;
+    if (!submitting.note.trim() && !submitting.file) {
+      setSubmitting({ ...submitting, error: 'Ajoutez une photo, un document ou une réponse rédigée.' });
+      return;
+    }
     setSubmitting({ ...submitting, busy: true, error: null });
     let filePath: string | null = null;
     if (submitting.file) {
@@ -236,11 +257,12 @@ export default function StudentApp({ profile }: { profile: Profile }) {
       }
       filePath = uploaded.path;
     }
+    const cleanNote = submitting.note.trim() ? submitting.note.trim() : null;
     try {
       const created = await addDoc(collection(db, 'submissions'), {
         exercise_id: submitting.exercise.id,
         student_id: profile.id,
-        note: submitting.note.trim() ? submitting.note.trim() : null,
+        note: cleanNote,
         attachment_url: filePath,
         status: 'submitted',
         created_at: serverTimestamp(),
@@ -250,7 +272,7 @@ export default function StudentApp({ profile }: { profile: Profile }) {
           id: created.id,
           exercise_id: submitting.exercise.id,
           student_id: profile.id,
-          note: submitting.note.trim() ? submitting.note.trim() : null,
+          note: cleanNote,
           attachment_url: filePath,
           status: 'submitted',
           grade: null,
@@ -259,11 +281,17 @@ export default function StudentApp({ profile }: { profile: Profile }) {
         },
         ...current,
       ]);
+      const targetExercise = submitting.exercise;
       setSubmitting(null);
+      void runBackgroundAiAnalysis(created.id, targetExercise, cleanNote, filePath);
     } catch {
       if (filePath) await removeSchoolFile(filePath);
       setSubmitting({ ...submitting, busy: false, error: 'L’envoi a échoué. Vérifiez votre connexion et réessayez.' });
     }
+  };
+
+  const openDocument = (path: string, title: string): void => {
+    setReaderDoc({ path, title });
   };
 
   const screens: Record<string, ReactNode> = {
@@ -274,7 +302,6 @@ export default function StudentApp({ profile }: { profile: Profile }) {
         practiceCount={practiceExercises.length}
         pending={pending}
         submissionsCount={submissions.length}
-        videos={videos.length}
         announcements={announcements.slice(0, 3)}
         onSubmit={openSubmit}
         onNavigate={handleNavigate}
@@ -293,32 +320,35 @@ export default function StudentApp({ profile }: { profile: Profile }) {
     courses: (
       <StudentResourcesScreen
         title="Cours"
-        subtitle="Libre accès · sans échéance"
+        subtitle="Lecture intégrée sur la plateforme · sans échéance"
         searchPlaceholder="Rechercher un cours…"
         emptyTitle="Aucun cours publié pour votre classe"
         emptyIcon={<IconBookCourse size={24} />}
         items={courses}
+        onRead={openDocument}
       />
     ),
     practice: (
       <StudentResourcesScreen
         title="Exercices"
-        subtitle="Libre accès · sans rendu obligatoire"
+        subtitle="Lecture intégrée sur la plateforme · sans rendu obligatoire"
         searchPlaceholder="Rechercher un exercice…"
         emptyTitle="Aucun exercice en libre accès"
         emptyIcon={<IconOpenBook size={24} />}
         items={practiceExercises}
+        onRead={openDocument}
       />
     ),
+    quizzes: <QuizStudentPanel profile={profile} />,
     exercises: (
       <ExercisesScreen
         exercises={exercises}
         submittedIds={submittedIds}
         onSubmit={openSubmit}
+        onRead={openDocument}
       />
     ),
     submissions: <SubmissionsScreen submissions={submissions} exercises={exercises} />,
-    videos: <VideosScreen videos={videos} onPlay={setPlaying} />,
     announcements: <AnnouncementsScreen announcements={announcements} />,
   };
 
@@ -337,29 +367,95 @@ export default function StudentApp({ profile }: { profile: Profile }) {
       {submitting && (
         <Modal title={submitting.exercise.title} onClose={closeSubmit}>
           <p className="modal-sub">Échéance : {formatDateTime(submitting.exercise.due_at)}</p>
-          <label className="field">
+
+          {submitting.exercise.bareme && submitting.exercise.bareme.length > 0 && (
+            <div className="bareme-box">
+              <strong>Barème ({submitting.exercise.total_points ?? 20} pts)</strong>
+              <ul>
+                {submitting.exercise.bareme.map((b, i) => (
+                  <li key={`${b.label}-${i}`}>
+                    <span>{b.label}</span>
+                    <strong>{b.max_points} pts</strong>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div className="submit-source-actions">
+            <button
+              type="button"
+              className="btn submit-source-btn"
+              disabled={submitting.busy}
+              onClick={() => {
+                const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+                if (isMobile) mobileCameraRef.current?.click();
+                else setCameraOpen(true);
+              }}
+            >
+              <Camera size={16} />
+              <span>Prendre une photo</span>
+            </button>
+            <button
+              type="button"
+              className="btn submit-source-btn"
+              disabled={submitting.busy}
+              onClick={() => fileUploadRef.current?.click()}
+            >
+              <Upload size={16} />
+              <span>Importer un fichier</span>
+            </button>
+            <input
+              ref={mobileCameraRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              hidden
+              onChange={(event) => {
+                const file = event.target.files?.[0] ?? null;
+                event.target.value = '';
+                if (file) setSubmitting({ ...submitting, file, error: null });
+              }}
+            />
+            <input
+              ref={fileUploadRef}
+              type="file"
+              accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx"
+              hidden
+              onChange={(event) => {
+                const file = event.target.files?.[0] ?? null;
+                event.target.value = '';
+                if (file) setSubmitting({ ...submitting, file, error: null });
+              }}
+            />
+          </div>
+
+          {submitting.file && (
+            <div className="submit-file-selected">
+              <span className="file-chip"><span>{submitting.file.name}</span></span>
+              <button
+                type="button"
+                className="link"
+                onClick={() => setSubmitting({ ...submitting, file: null })}
+              >
+                Retirer
+              </button>
+            </div>
+          )}
+
+          <label className="field" style={{ marginTop: 12 }}>
             <span className="field-label">
-              <span>Note d’accompagnement</span>
+              <span>Réponse rédigée ou note d’accompagnement</span>
               <em>{noteMax} car. max</em>
             </span>
             <textarea
               rows={4}
               maxLength={noteMax}
               value={submitting.note}
-              placeholder="Précisions ou réponse rédigée…"
+              placeholder="Rédigez votre réponse ou ajoutez une précision…"
               onChange={(event) => setSubmitting({ ...submitting, note: event.target.value })}
             />
           </label>
-          <label className="field">
-            <span className="field-label"><span>Pièce jointe (PDF, image, Word)</span></span>
-            <input
-              type="file"
-              accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx"
-              disabled={submitting.busy}
-              onChange={(event) => setSubmitting({ ...submitting, file: event.target.files?.[0] ?? null })}
-            />
-          </label>
-          {submitting.file && <small className="file-chip"><span>{submitting.file.name}</span></small>}
           {submitting.error && <div className="form-error">{submitting.error}</div>}
           <div className="modal-actions">
             <button className="btn" type="button" onClick={closeSubmit} disabled={submitting.busy}>Annuler</button>
@@ -370,17 +466,22 @@ export default function StudentApp({ profile }: { profile: Profile }) {
         </Modal>
       )}
 
-      {playing && (
-        <Modal title={playing.title} onClose={() => setPlaying(null)} wide>
-          <div className="video-frame">
-            {playingUrl ? (
-              <video src={playingUrl} controls autoPlay playsInline style={{ width: '100%', height: '100%', background: '#000' }} />
-            ) : (
-              <div className="boot" style={{ minHeight: '100%' }}>Chargement de la vidéo…</div>
-            )}
-          </div>
-          {playing.description && <p className="modal-sub" style={{ marginTop: 14, marginBottom: 0 }}>{playing.description}</p>}
-        </Modal>
+      {cameraOpen && (
+        <CameraCaptureModal
+          onCapture={(file) => {
+            setCameraOpen(false);
+            setSubmitting((cur) => (cur ? { ...cur, file, error: null } : cur));
+          }}
+          onClose={() => setCameraOpen(false)}
+        />
+      )}
+
+      {readerDoc && (
+        <DocumentViewer
+          path={readerDoc.path}
+          title={readerDoc.title}
+          onClose={() => setReaderDoc(null)}
+        />
       )}
     </AppShell>
   );
@@ -392,7 +493,6 @@ function OverviewScreen({
   practiceCount,
   pending,
   submissionsCount,
-  videos,
   announcements,
   onSubmit,
   onNavigate,
@@ -402,7 +502,6 @@ function OverviewScreen({
   practiceCount: number;
   pending: Exercise[];
   submissionsCount: number;
-  videos: number;
   announcements: Announcement[];
   onSubmit: (exercise: Exercise) => void;
   onNavigate: (id: string) => void;
@@ -426,7 +525,6 @@ function OverviewScreen({
           { label: 'Exercices', value: practiceCount },
           { label: 'À rendre', value: pending.length },
           { label: 'Rendus', value: submissionsCount },
-          { label: 'Vidéos', value: videos },
         ]}
       />
 
@@ -496,6 +594,7 @@ function StudentResourcesScreen({
   emptyTitle,
   emptyIcon,
   items,
+  onRead,
 }: {
   title: string;
   subtitle: string;
@@ -503,6 +602,7 @@ function StudentResourcesScreen({
   emptyTitle: string;
   emptyIcon: ReactNode;
   items: (CourseItem | PracticeExercise)[];
+  onRead: (path: string, title: string) => void;
 }) {
   const [queryText, setQueryText] = useState('');
   const [subjectFilter, setSubjectFilter] = useState('all');
@@ -563,35 +663,32 @@ function StudentResourcesScreen({
         <EmptyState icon={emptyIcon} title={emptyTitle} />
       ) : (
         <div className="cards">
-          {filtered.map((item) => {
-            const isExternal = Boolean(item.attachment_url && item.attachment_url.startsWith('http'));
-            return (
-              <article className="card" key={item.id}>
-                <div className="card-top">
-                  <MetaLine items={[item.subject, formatDate(item.created_at)]} />
+          {filtered.map((item) => (
+            <article className="card" key={item.id}>
+              <div className="card-top">
+                <MetaLine items={[item.subject, formatDate(item.created_at)]} />
+              </div>
+              <h3>{item.title}</h3>
+              {item.description && <p><LatexText text={item.description} /></p>}
+              {item.attachment_url && (
+                <div className="attach-card-media">
+                  <AttachmentPreview path={item.attachment_url} label={item.attachment_name ?? item.title} />
                 </div>
-                <h3>{item.title}</h3>
-                {item.description && <p>{item.description}</p>}
-                {item.attachment_url && (
-                  <div className="attach-card-media">
-                    <AttachmentPreview path={item.attachment_url} label={item.attachment_name ?? item.title} />
-                  </div>
-                )}
-                {item.attachment_url && (
-                  <div className="card-actions">
-                    <span />
-                    <button
-                      className="btn btn-primary btn-small"
-                      type="button"
-                      onClick={() => void openSchoolFile(item.attachment_url!, item.attachment_name ?? item.title)}
-                    >
-                      {isExternal ? <><ExternalLink size={13} /> Ouvrir</> : <><Download size={13} /> Télécharger</>}
-                    </button>
-                  </div>
-                )}
-              </article>
-            );
-          })}
+              )}
+              {item.attachment_url && (
+                <div className="card-actions">
+                  <span />
+                  <button
+                    className="btn btn-primary btn-small"
+                    type="button"
+                    onClick={() => onRead(item.attachment_url!, item.attachment_name ?? item.title)}
+                  >
+                    <Eye size={13} /> Lire le document
+                  </button>
+                </div>
+              )}
+            </article>
+          ))}
         </div>
       )}
     </>
@@ -602,10 +699,12 @@ function ExercisesScreen({
   exercises,
   submittedIds,
   onSubmit,
+  onRead,
 }: {
   exercises: Exercise[];
   submittedIds: Set<string>;
   onSubmit: (exercise: Exercise) => void;
+  onRead: (path: string, title: string) => void;
 }) {
   const [filter, setFilter] = useState<'all' | 'todo' | 'done'>('all');
   const [queryText, setQueryText] = useState('');
@@ -659,7 +758,12 @@ function ExercisesScreen({
                   <small>Pour le {formatDate(item.due_at)}</small>
                 </div>
                 <h3>{item.title}</h3>
-                <p>{item.instruction}</p>
+                <p><LatexText text={item.instruction} /></p>
+                {item.bareme && item.bareme.length > 0 && (
+                  <div className="bareme-compact">
+                    <strong>Barème :</strong> {item.bareme.map((b) => `${b.label} (${b.max_points} pt)`).join(' · ')}
+                  </div>
+                )}
                 {item.attachment_url && (
                   <div className="attach-card-media">
                     <AttachmentPreview path={item.attachment_url} label={item.title} />
@@ -668,8 +772,8 @@ function ExercisesScreen({
                 {(item.attachment_url || !done) && (
                   <div className="card-actions">
                     {item.attachment_url ? (
-                      <button className="link" type="button" onClick={() => void openSchoolFile(item.attachment_url!, item.title)}>
-                        Document joint <ExternalLink size={13} />
+                      <button className="link" type="button" onClick={() => onRead(item.attachment_url!, item.title)}>
+                        Lire le sujet <Eye size={13} />
                       </button>
                     ) : <span />}
                     {!done && (
@@ -686,22 +790,6 @@ function ExercisesScreen({
       )}
     </>
   );
-}
-
-async function openSchoolFile(path: string, fileName?: string): Promise<void> {
-  const url = await createSchoolFileUrl(path);
-  if (!url || !isSafeMediaUrl(url)) return;
-  const link = document.createElement('a');
-  link.href = url;
-  if (url.startsWith('data:')) {
-    link.download = sanitizeDownloadName(fileName, 'document');
-  } else {
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-  }
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
 }
 
 function SubmissionsScreen({ submissions, exercises }: { submissions: Submission[]; exercises: Exercise[] }) {
@@ -745,7 +833,9 @@ function SubmissionsScreen({ submissions, exercises }: { submissions: Submission
                   ]}
                 />
                 {item.status === 'graded' && item.feedback && (
-                  <small className="feedback-line">Retour : « {item.feedback} »</small>
+                  <small className="feedback-line">
+                    Retour : <LatexText text={item.feedback} />
+                  </small>
                 )}
                 {item.attachment_url && (
                   <div className="attach-card-media">
@@ -753,48 +843,15 @@ function SubmissionsScreen({ submissions, exercises }: { submissions: Submission
                   </div>
                 )}
               </div>
-              {item.status === 'graded' ? <Badge tone="green">Traité</Badge> : <Badge tone="blue">En attente</Badge>}
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
+                {item.status === 'graded' && typeof item.grade === 'number' && (
+                  <Badge tone={item.grade >= 14 ? 'green' : item.grade >= 10 ? 'blue' : 'red'}>
+                    {item.grade}/20
+                  </Badge>
+                )}
+                {item.status === 'graded' ? <Badge tone="green">Traité</Badge> : <Badge tone="blue">En attente</Badge>}
+              </div>
             </div>
-          ))}
-        </div>
-      )}
-    </>
-  );
-}
-
-function VideosScreen({ videos, onPlay }: { videos: VideoItem[]; onPlay: (video: VideoItem) => void }) {
-  const [queryText, setQueryText] = useState('');
-  const filtered = videos.filter((v) => {
-    const q = queryText.trim().toLowerCase();
-    return !q || v.title.toLowerCase().includes(q) || (v.description ?? '').toLowerCase().includes(q);
-  });
-
-  return (
-    <>
-      <PageHeader title="Vidéos" />
-      {videos.length > 0 && (
-        <div className="toolbar">
-          <SearchBar value={queryText} onChange={setQueryText} placeholder="Rechercher une vidéo…" label="Rechercher une vidéo" />
-        </div>
-      )}
-      {filtered.length === 0 ? (
-        <EmptyState icon={<IconFilm size={24} />} title="Aucune vidéo" />
-      ) : (
-        <div className="cards">
-          {filtered.map((item) => (
-            <article className="card" key={item.id}>
-              <div className="card-top">
-                <MetaLine items={[item.class_id ? 'Votre classe' : 'Toutes classes', formatDate(item.created_at)]} />
-              </div>
-              <h3>{item.title}</h3>
-              {item.description && <p>{item.description}</p>}
-              <div className="card-actions">
-                <span />
-                <button className="btn btn-primary btn-small" type="button" onClick={() => onPlay(item)}>
-                  <Play size={13} /> Regarder
-                </button>
-              </div>
-            </article>
           ))}
         </div>
       )}
@@ -814,7 +871,7 @@ function AnnouncementsScreen({ announcements }: { announcements: Announcement[] 
             <article className="card" key={item.id}>
               <MetaLine items={[formatDate(item.created_at)]} />
               <h3>{item.title}</h3>
-              <p>{item.body}</p>
+              <p><LatexText text={item.body} /></p>
             </article>
           ))}
         </div>

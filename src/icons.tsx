@@ -3,6 +3,7 @@ import {
   BookMarked,
   BookOpen,
   BookUser,
+  BrainCircuit,
   Calculator,
   ClipboardCheck,
   ClipboardList,
@@ -17,14 +18,12 @@ import {
   Mail,
   Megaphone,
   MessagesSquare,
-  MonitorPlay,
   Newspaper,
   Phone,
   Settings,
   ShieldCheck,
   Trash2,
   Users,
-  Video,
   type LucideProps,
 } from 'lucide-react';
 
@@ -57,15 +56,14 @@ export const IconBookCourse = (p: IconProps) => <BookMarked {...iconProps(p)} />
 export const IconNotebook = (p: IconProps) => <ClipboardList {...iconProps(p)} />;
 export const IconEvaluation = (p: IconProps) => <LockKeyhole {...iconProps(p)} />;
 export const IconFileCheck = (p: IconProps) => <FileCheck2 {...iconProps(p)} />;
-export const IconPlayScreen = (p: IconProps) => <MonitorPlay {...iconProps(p)} />;
 export const IconBell = (p: IconProps) => <Bell {...iconProps(p)} />;
+export const IconQuiz = (p: IconProps) => <BrainCircuit {...iconProps(p)} />;
 
 /* ---------- Élève ---------- */
 
 export const IconSunrise = (p: IconProps) => <Home {...iconProps(p)} />;
 export const IconOpenBook = (p: IconProps) => <BookOpen {...iconProps(p)} />;
 export const IconPaperPlane = (p: IconProps) => <ClipboardCheck {...iconProps(p)} />;
-export const IconFilm = (p: IconProps) => <Video {...iconProps(p)} />;
 export const IconSpeaker = (p: IconProps) => <Bell {...iconProps(p)} />;
 
 /* ---------- Partagés ---------- */

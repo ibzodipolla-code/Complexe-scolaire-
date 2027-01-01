@@ -38,7 +38,6 @@ describe('URL & Media Security Validators', () => {
     assert.equal(isSafeDataMediaUrl('data:audio/mp4;codecs=mp4a.40.2;base64,AAAAIGZ0eXA='), true);
     assert.equal(isSafeDataMediaUrl('data:audio/wav;base64,UklGRg=='), true);
     assert.equal(isSafeDataMediaUrl('data:audio/x-m4a;base64,AAAAIGZ0eXA='), true);
-    assert.equal(isSafeDataMediaUrl('data:video/webm;codecs=vp8,opus;base64,GkXfo59C'), true);
   });
 
   it('blocks dangerous data URIs (HTML, SVG, JS, malformed, unsafe MIME params)', () => {
@@ -77,9 +76,9 @@ describe('Firestore Rules Hardening Invariants', () => {
     assert.match(rules, /function isSafeHttpUrl\(/);
     assert.match(rules, /function isSafeAttachmentRef\(/);
     assert.match(rules, /function isSafeStaffMessagePath\(/);
-    assert.match(rules, /isSafeHttpUrl\(data\.image_url, 2000\)/);
+    assert.match(rules, /function isSafeGalleryImageRef\(/);
+    assert.match(rules, /isSafeGalleryImageRef\(data\.image_url, 2000\)/);
     assert.match(rules, /isSafeAttachmentRef\(data\.attachment_url, 2000\)/);
-    assert.match(rules, /isSafeAttachmentRef\(data\.url, 2000\)/);
     assert.match(rules, /isSafeStaffMessagePath\(data\.path\)/);
   });
 
@@ -346,3 +345,154 @@ describe('UX & Authorization Safeguards', () => {
     assert.match(teacherSrc, /fetchTeacherAssignmentDetails/);
   });
 });
+
+describe('LaTeX, Quiz IA, Galerie interne, Camera & Lecteur interne', () => {
+  it('parses inline and display LaTeX math segments accurately', async () => {
+    const { parseLatexSegments, containsLatex } = await import('./latexParser.ts');
+    assert.equal(containsLatex('Sans formule ici.'), false);
+    assert.equal(containsLatex('Résoudre $x^2 - 4 = 0$ dans $\\mathbb{R}$.'), true);
+
+    const segments = parseLatexSegments('Soit $f(x) = x^2$. Calculer $$\\int_0^1 x^2\\,dx$$ puis \\(a+b\\) et \\[c^2 = a^2+b^2\\].');
+    assert.deepEqual(
+      segments.map((s) => s.type),
+      ['text', 'inline', 'text', 'display', 'text', 'inline', 'text', 'display', 'text'],
+    );
+    assert.equal(segments[1].value, 'f(x) = x^2');
+    assert.equal(segments[3].value, '\\int_0^1 x^2\\,dx');
+    assert.equal(segments[5].value, 'a+b');
+    assert.equal(segments[7].value, 'c^2 = a^2+b^2');
+  });
+
+  it('grades quiz attempts accurately and computes /20 grade', async () => {
+    const { gradeQuizAttempt } = await import('./quizGrading.ts');
+    const questions = [
+      { id: 'q1', prompt: 'Combien vaut $2+2$ ?', options: ['3', '4', '5', '6'], points: 2 },
+      { id: 'q2', prompt: 'Dérivée de $x^2$', options: ['x', '2x', 'x^3', '2'], points: 3 },
+    ];
+    const key = [
+      { question_id: 'q1', correct_index: 1, explanation: '$2+2=4$', points: 2 },
+      { question_id: 'q2', correct_index: 1, explanation: "$(x^2)'=2x$", points: 3 },
+    ];
+
+    const perfect = gradeQuizAttempt(questions, key, { q1: 1, q2: 1 });
+    assert.equal(perfect.score, 5);
+    assert.equal(perfect.totalPoints, 5);
+    assert.equal(perfect.gradeOn20, 20);
+    assert.equal(perfect.correctCount, 2);
+
+    const partial = gradeQuizAttempt(questions, key, { q1: 1, q2: 0 });
+    assert.equal(partial.score, 2);
+    assert.equal(partial.gradeOn20, 8);
+    assert.equal(partial.correctCount, 1);
+    assert.equal(partial.details[0].is_correct, true);
+    assert.equal(partial.details[1].is_correct, false);
+    assert.equal(partial.details[1].explanation, "$(x^2)'=2x$");
+  });
+
+  it('keeps server OpenRouter GLM-5.3 Flash routes, separated quiz answer keys, internal reader, gallery upload, camera capture, and no voice messaging', () => {
+    const serverSrc = readFileSync(resolve(process.cwd(), 'server.ts'), 'utf8');
+    assert.match(serverSrc, /\/api\/ai\/generate-quiz/);
+    assert.match(serverSrc, /\/api\/ai\/analyze-submission/);
+    assert.match(serverSrc, /process\.env\.OPENROUTER_API_KEY/);
+    assert.match(serverSrc, /https:\/\/openrouter\.ai\/api\/v1\/chat\/completions/);
+    assert.match(serverSrc, /z-ai\/glm-5\.3-flash/);
+    assert.doesNotMatch(serverSrc, /@google\/genai/);
+
+    const msgrSrc = readFileSync(resolve(process.cwd(), 'src/Messenger.tsx'), 'utf8');
+    assert.doesNotMatch(msgrSrc, /VoiceBubble/);
+    assert.doesNotMatch(msgrSrc, /startRecording/);
+    assert.doesNotMatch(msgrSrc, /MediaRecorder/);
+    assert.doesNotMatch(msgrSrc, /msgr-mic/);
+
+    const rulesSrc = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    assert.match(rulesSrc, /data\.kind in \['text', 'file'\]/);
+    assert.doesNotMatch(rulesSrc, /\^data:audio\//);
+    assert.doesNotMatch(rulesSrc, /\^data:video\//);
+    assert.doesNotMatch(rulesSrc, /match \/videos\//);
+    assert.match(rulesSrc, /data\.encoding == 'gzip'/);
+
+    const teacherNoVid = readFileSync(resolve(process.cwd(), 'src/TeacherApp.tsx'), 'utf8');
+    assert.doesNotMatch(teacherNoVid, /VideosScreen|VideoForm|video\/mp4|'videos'/);
+
+    const studentNoVid = readFileSync(resolve(process.cwd(), 'src/StudentApp.tsx'), 'utf8');
+    assert.doesNotMatch(studentNoVid, /VideosScreen|'videos'/);
+
+    const storageSrc = readFileSync(resolve(process.cwd(), 'src/lib/storage.ts'), 'utf8');
+    assert.doesNotMatch(storageSrc, /video\/mp4|'videos'/);
+    assert.match(storageSrc, /compressBlobForStorage/);
+    assert.match(storageSrc, /decompressBytesGzip/);
+    assert.doesNotMatch(storageSrc, /compressez/i);
+
+    assert.doesNotMatch(msgrSrc, /isVideoMessage|video\/\*/);
+    assert.match(msgrSrc, /uploadStaffAttachment/);
+
+    const settingsSrc = readFileSync(resolve(process.cwd(), 'src/SettingsScreen.tsx'), 'utf8');
+    assert.doesNotMatch(settingsSrc, /Compression WebP|compressée|en WebP/i);
+
+    const viewerSrc = readFileSync(resolve(process.cwd(), 'src/components/DocumentViewer.tsx'), 'utf8');
+    assert.match(viewerSrc, /pdfjs-dist/);
+    assert.match(viewerSrc, /CSSE-SADA TAMIMOU WANE/);
+
+    const latexSrc = readFileSync(resolve(process.cwd(), 'src/components/LatexText.tsx'), 'utf8');
+    assert.match(latexSrc, /trust:\s*false/);
+
+    const adminSrc = readFileSync(resolve(process.cwd(), 'src/AdminApp.tsx'), 'utf8');
+    assert.match(adminSrc, /Image interne/);
+    assert.match(adminSrc, /Lien URL/);
+
+    const quizTeacherSrc = readFileSync(resolve(process.cwd(), 'src/components/QuizTeacherPanel.tsx'), 'utf8');
+    assert.match(quizTeacherSrc, /'quiz_answer_keys'/);
+    assert.match(quizTeacherSrc, /'quizzes'/);
+
+    const quizStudentSrc = readFileSync(resolve(process.cwd(), 'src/components/QuizStudentPanel.tsx'), 'utf8');
+    assert.match(quizStudentSrc, /'quiz_answer_keys'/);
+    assert.match(quizStudentSrc, /gradeQuizAttempt/);
+
+    const studentSrc = readFileSync(resolve(process.cwd(), 'src/StudentApp.tsx'), 'utf8');
+    assert.match(studentSrc, /CameraCaptureModal/);
+    assert.match(studentSrc, /QuizStudentPanel/);
+    assert.match(studentSrc, /DocumentViewer/);
+
+    const teacherSrc = readFileSync(resolve(process.cwd(), 'src/TeacherApp.tsx'), 'utf8');
+    assert.match(teacherSrc, /QuizTeacherPanel/);
+    assert.match(teacherSrc, /DocumentViewer/);
+    assert.match(teacherSrc, /bareme-editor/);
+    assert.match(teacherSrc, /requestSubmissionAnalysis/);
+
+    const rules = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    assert.match(rules, /match \/quizzes\/\{quizId\}[\s\S]*?allow list:[^;]*resource\.data\.teacher_id is string/);
+    assert.match(rules, /match \/quizzes\/\{quizId\}[\s\S]*?allow list:[^;]*resource\.data\.class_id is string/);
+    assert.match(rules, /match \/quiz_answer_keys\/\{quizId\}/);
+    assert.match(rules, /match \/quiz_attempts\/\{attemptId\}/);
+    assert.match(rules, /isSafeGalleryImageRef/);
+  });
+
+  it('silently compresses compressible files with gzip and round-trips losslessly', async () => {
+    const {
+      compressBlobForStorage,
+      decodeDataUrlBytes,
+      decompressBytesGzip,
+      encodeDataUrl,
+    } = await import('./compression.ts');
+
+    const repetitiveText = 'Mathématiques Terminale S2 — ∫_0^1 x^2 dx = 1/3.\n'.repeat(200);
+    const inputBytes = new TextEncoder().encode(repetitiveText);
+    const blob = new Blob([inputBytes], { type: 'application/pdf' });
+
+    const packed = await compressBlobForStorage(blob);
+    assert.equal(packed.encoding, 'gzip');
+    assert.ok(packed.storedSize < packed.originalSize);
+
+    const dataUrl = encodeDataUrl(packed.storedBytes, 'application/gzip');
+    assert.match(dataUrl, /^data:application\/gzip;base64,/);
+    const restoredBytes = await decompressBytesGzip(decodeDataUrlBytes(dataUrl));
+    assert.equal(new TextDecoder().decode(restoredBytes), repetitiveText);
+
+    const { randomBytes } = await import('node:crypto');
+    const noise = new Uint8Array(randomBytes(2048));
+    const noisePacked = await compressBlobForStorage(new Blob([noise]));
+    assert.equal(noisePacked.encoding, 'identity');
+    assert.equal(noisePacked.storedSize, noise.byteLength);
+  });
+});
+

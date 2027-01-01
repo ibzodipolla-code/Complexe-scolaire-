@@ -1,24 +1,29 @@
 import { addDoc, collection, deleteDoc, doc, getDoc, serverTimestamp } from 'firebase/firestore';
 import { deleteObject, getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { db, storage } from '@/lib/firebase';
-import { blobToDataUrl, compressChatImageToWebp } from '@/lib/imageWebp';
+import {
+  compressBlobForStorage,
+  decodeDataUrlBytes,
+  decompressBytesGzip,
+  encodeDataUrl,
+} from '@/lib/compression';
+import { compressChatImageToWebp } from '@/lib/imageWebp';
 import { isSafeDataMediaUrl, isSafeHttpUrl, isSafeMediaUrl, sanitizeDownloadName } from './urlSafety';
 
 export { isSafeDataMediaUrl, isSafeHttpUrl, isSafeMediaUrl, sanitizeDownloadName };
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
-const MAX_FIRESTORE_DOC_BYTES = 550 * 1024;
+const MAX_FIRESTORE_DATA_URL_LENGTH = 790_000;
 const ALLOWED_TYPES = new Set([
   'application/pdf',
   'image/png',
   'image/jpeg',
   'image/webp',
+  'image/gif',
+  'image/avif',
+  'image/bmp',
   'application/msword',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'video/mp4',
-  'audio/webm',
-  'audio/mp4',
-  'audio/mpeg',
 ]);
 
 const MEDIA_PREFIX = 'media:';
@@ -29,6 +34,8 @@ const MEDIA_CATEGORIES = new Set<SchoolFileCategory>([
   'courses',
   'practice_exercises',
   'evaluations',
+  'gallery',
+  'staff',
 ]);
 const DOC_TYPES = new Set([
   'application/pdf',
@@ -38,14 +45,32 @@ const DOC_TYPES = new Set([
 
 export type SchoolFileCategory =
   | 'exercises'
-  | 'videos'
   | 'submissions'
   | 'courses'
   | 'practice_exercises'
-  | 'evaluations';
+  | 'evaluations'
+  | 'gallery'
+  | 'staff';
 
 function safeFileName(name: string): string {
   return name.replace(/[^a-zA-Z0-9._-]/g, '-').slice(-100);
+}
+
+export function inferMimeType(file: File | Blob, fileName?: string): string {
+  if (file.type) return file.type.toLowerCase();
+  const lower = (fileName ?? (file instanceof File ? file.name : '')).toLowerCase();
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.doc')) return 'application/msword';
+  if (lower.endsWith('.docx')) {
+    return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  }
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.avif')) return 'image/avif';
+  if (lower.endsWith('.bmp')) return 'image/bmp';
+  return '';
 }
 
 export async function uploadSchoolFile(
@@ -53,10 +78,15 @@ export async function uploadSchoolFile(
   category: SchoolFileCategory,
   ownerId: string,
 ): Promise<{ path: string | null; error: string | null }> {
-  if (!ALLOWED_TYPES.has(file.type)) return { path: null, error: 'Ce type de fichier n’est pas accepté.' };
-  if (file.size > MAX_FILE_SIZE) return { path: null, error: 'Le fichier ne doit pas dépasser 50 Mo.' };
+  const mimeType = inferMimeType(file, file.name);
+  if (!ALLOWED_TYPES.has(mimeType)) {
+    return { path: null, error: 'Ce type de fichier n’est pas accepté.' };
+  }
+  if (file.size > MAX_FILE_SIZE) {
+    return { path: null, error: 'Le fichier ne doit pas dépasser 50 Mo.' };
+  }
 
-  if (MEDIA_CATEGORIES.has(category) && file.type.startsWith('image/')) {
+  if (MEDIA_CATEGORIES.has(category) && mimeType.startsWith('image/')) {
     try {
       const compressed = await compressChatImageToWebp(file);
       const docRef = await addDoc(collection(db, 'school_media'), {
@@ -65,6 +95,7 @@ export async function uploadSchoolFile(
         file_name: safeFileName(file.name),
         category,
         owner_id: ownerId,
+        encoding: 'identity',
         created_at: serverTimestamp(),
       });
       const mediaPath = `${MEDIA_PREFIX}${docRef.id}`;
@@ -75,38 +106,63 @@ export async function uploadSchoolFile(
     }
   }
 
-  if (MEDIA_CATEGORIES.has(category) && DOC_TYPES.has(file.type) && file.size <= MAX_FIRESTORE_DOC_BYTES) {
+  if (MEDIA_CATEGORIES.has(category) && DOC_TYPES.has(mimeType)) {
+    let packed: Awaited<ReturnType<typeof compressBlobForStorage>> | null = null;
     try {
-      const dataUrl = await blobToDataUrl(file);
-      if (dataUrl.length <= 790_000) {
+      packed = await compressBlobForStorage(file);
+      const storedMime = packed.encoding === 'gzip' ? 'application/gzip' : mimeType;
+      const storedDataUrl = encodeDataUrl(packed.storedBytes, storedMime);
+      if (storedDataUrl.length <= MAX_FIRESTORE_DATA_URL_LENGTH) {
         const docRef = await addDoc(collection(db, 'school_media'), {
-          data_url: dataUrl,
-          mime_type: file.type,
+          data_url: storedDataUrl,
+          mime_type: mimeType,
           file_name: safeFileName(file.name),
           category,
           owner_id: ownerId,
+          encoding: packed.encoding,
           created_at: serverTimestamp(),
         });
         const mediaPath = `${MEDIA_PREFIX}${docRef.id}`;
-        mediaCache.set(mediaPath, dataUrl);
+        const rawDataUrl =
+          packed.encoding === 'gzip'
+            ? encodeDataUrl(packed.rawBytes, mimeType)
+            : storedDataUrl;
+        mediaCache.set(mediaPath, rawDataUrl);
         return { path: mediaPath, error: null };
       }
     } catch {
       return { path: null, error: 'Le document n’a pas pu être enregistré.' };
     }
+
+    const path = `${category}/${ownerId}/${crypto.randomUUID()}/${safeFileName(file.name)}`;
+    try {
+      const fileRef = ref(storage, path);
+      await uploadBytes(fileRef, packed.storedBytes, {
+        contentType: mimeType,
+        ...(packed.encoding === 'gzip' ? { contentEncoding: 'gzip' } : {}),
+      });
+      return { path, error: null };
+    } catch {
+      return {
+        path: null,
+        error: 'Le fichier dépasse la taille autorisée sans stockage cloud. Ajoutez un lien URL (Google Drive, etc.).',
+      };
+    }
   }
 
+  const packed = await compressBlobForStorage(file);
   const path = `${category}/${ownerId}/${crypto.randomUUID()}/${safeFileName(file.name)}`;
   try {
     const fileRef = ref(storage, path);
-    await uploadBytes(fileRef, file, { contentType: file.type });
+    await uploadBytes(fileRef, packed.storedBytes, {
+      contentType: mimeType,
+      ...(packed.encoding === 'gzip' ? { contentEncoding: 'gzip' } : {}),
+    });
     return { path, error: null };
   } catch {
     return {
       path: null,
-      error: DOC_TYPES.has(file.type)
-        ? 'Stockage cloud indisponible pour un fichier supérieur à 550 Ko. Ajoutez un lien URL (Google Drive, etc.) ou compressez le PDF.'
-        : 'Le fichier n’a pas pu être envoyé (vérifiez Firebase Storage ou utilisez un lien URL).',
+      error: 'Le fichier n’a pas pu être envoyé (vérifiez Firebase Storage ou utilisez un lien URL).',
     };
   }
 }
@@ -134,23 +190,14 @@ export async function uploadStaffAttachment(
   ownerId: string,
   fileName: string,
 ): Promise<{ path: string | null; error: string | null }> {
-  if (file instanceof File && file.size > MAX_FILE_SIZE) {
-    return { path: null, error: 'Le fichier dépasse 50 Mo.' };
+  const mimeType = inferMimeType(file, fileName);
+  const normalizedFile =
+    file instanceof File ? file : new File([file], fileName, { type: mimeType });
+  if (ALLOWED_TYPES.has(mimeType)) {
+    return uploadSchoolFile(normalizedFile, 'staff', ownerId);
   }
-  const path = `staff/${ownerId}/${crypto.randomUUID()}/${safeFileName(fileName)}`;
-  try {
-    const fileRef = ref(storage, path);
-    const uploadPromise = uploadBytes(fileRef, file, { contentType: file.type || 'application/octet-stream' });
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      window.setTimeout(() => reject(new Error('storage-timeout')), 8000),
-    );
-    await Promise.race([uploadPromise, timeoutPromise]);
-    return { path, error: null };
-  } catch {
-    return { path: null, error: 'Stockage cloud indisponible.' };
-  }
+  return { path: null, error: 'Ce type de fichier n’est pas accepté.' };
 }
-
 
 export async function createSchoolFileUrl(path: string): Promise<string | null> {
   if (!path) return null;
@@ -163,8 +210,23 @@ export async function createSchoolFileUrl(path: string): Promise<string | null> 
     try {
       const snap = await getDoc(doc(db, 'school_media', path.slice(MEDIA_PREFIX.length)));
       if (!snap.exists()) return null;
-      const dataUrl = snap.data().data_url;
-      if (typeof dataUrl !== 'string' || !dataUrl || !isSafeMediaUrl(dataUrl)) return null;
+      const data = snap.data();
+      const dataUrl = data.data_url;
+      const mimeType = typeof data.mime_type === 'string' ? data.mime_type : '';
+      const encoding = data.encoding === 'gzip' ? 'gzip' : 'identity';
+      if (typeof dataUrl !== 'string' || !dataUrl) return null;
+
+      if (encoding === 'gzip' && dataUrl.startsWith('data:application/gzip;base64,')) {
+        if (!DOC_TYPES.has(mimeType)) return null;
+        const gzBytes = decodeDataUrlBytes(dataUrl);
+        const restoredBytes = await decompressBytesGzip(gzBytes);
+        const restoredUrl = encodeDataUrl(restoredBytes, mimeType);
+        if (!isSafeMediaUrl(restoredUrl)) return null;
+        mediaCache.set(path, restoredUrl);
+        return restoredUrl;
+      }
+
+      if (!isSafeMediaUrl(dataUrl)) return null;
       mediaCache.set(path, dataUrl);
       return dataUrl;
     } catch {
@@ -177,4 +239,15 @@ export async function createSchoolFileUrl(path: string): Promise<string | null> 
   } catch {
     return null;
   }
+}
+
+export async function isGalleryMediaRef(value: string): Promise<boolean> {
+  return value.startsWith(MEDIA_PREFIX);
+}
+
+export function isMediaOrHttpUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (/^media:[a-zA-Z0-9_-]+$/.test(trimmed)) return true;
+  return isSafeHttpUrl(trimmed);
 }
