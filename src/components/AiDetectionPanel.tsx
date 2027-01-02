@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { FileSearch, ShieldAlert, Upload } from 'lucide-react';
+import { AiVerdictBadge } from '@/components/AiVerdictBadge';
 import { Badge, Modal } from '@/components/ui';
 import {
   analyzeSubmissionText,
@@ -9,30 +10,7 @@ import {
 } from '@/lib/aiDetector';
 import { extractTextFromFile } from '@/lib/submissionText';
 
-export function AiVerdictBadge({
-  report,
-  cohortCount = 0,
-}: {
-  report: DetectionReport;
-  cohortCount?: number;
-}) {
-  if (report.verdict === 'insufficient') {
-    return cohortCount > 0 ? (
-      <Badge tone="red">Similitude</Badge>
-    ) : (
-      <Badge tone="gray">—</Badge>
-    );
-  }
-  const tone = verdictTone(report.verdict);
-  return (
-    <span className="ai-badge-group">
-      <Badge tone={tone}>
-        {report.score}% · {report.verdictLabel}
-      </Badge>
-      {cohortCount > 0 && <Badge tone="red">Copié</Badge>}
-    </span>
-  );
-}
+export { AiVerdictBadge };
 
 export function AiDetectionPanel({
   report,

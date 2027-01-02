@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, orderBy, query, serverTimestamp, setDoc, updateDoc, where } from 'firebase/firestore';
 import { ArrowLeftRight, BookOpen, Check, ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, Lock, MoreHorizontal, Pencil, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
-import SettingsScreen from '@/SettingsScreen';
-import Messenger from '@/Messenger';
-import Mailbox from '@/Mailbox';
 import AppShell, { type NavEntry } from '@/AppShell';
+
+const SettingsScreen = lazy(() => import('@/SettingsScreen'));
+const Messenger = lazy(() => import('@/Messenger'));
+const Mailbox = lazy(() => import('@/Mailbox'));
 import UserAvatar from '@/components/UserAvatar';
 import { GalleryImage } from '@/components/GalleryImage';
 import { Badge, ConfirmDialog, EmptyState, Field, FilterTabs, KpiStrip, MetaLine, Modal, PageHeader, SearchBar } from '@/components/ui';
@@ -376,14 +377,22 @@ export default function AdminApp({ profile }: { profile: Profile }) {
   if (active === 'settings') {
     return (
       <AppShell profile={profile} nav={nav} active={active} subPage={subPage} onNavigate={handleNavigate}>
-        <SettingsScreen profile={profile} resetSignal={navTick} onSectionChange={setSubPage} />
+        <div key="settings" className="view-stage">
+          <Suspense fallback={<div className="view-fallback" aria-busy="true" />}>
+            <SettingsScreen profile={profile} resetSignal={navTick} onSectionChange={setSubPage} />
+          </Suspense>
+        </div>
       </AppShell>
     );
   }
 
   return (
     <AppShell profile={profile} nav={nav} active={active} subPage={subPage} onNavigate={handleNavigate} fullBleed={active === 'messenger'}>
-      {screens[active] ?? screens.overview}
+      <div key={active} className={active === 'messenger' ? 'view-stage is-full' : 'view-stage'}>
+        <Suspense fallback={<div className="view-fallback" aria-busy="true" />}>
+          {screens[active] ?? screens.overview}
+        </Suspense>
+      </div>
       {renaming && (
         <RenameModal
           profile={renaming.profile}

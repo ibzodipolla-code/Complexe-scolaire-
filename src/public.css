@@ -18,7 +18,8 @@
   --pv-gold-dark: #9a711f;
   --pv-line: #e7e2d6;
   --pv-muted: #5a6272;
-  --pv-sans: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --pv-display: 'Plus Jakarta Sans', 'DM Sans', system-ui, sans-serif;
+  --pv-sans: 'DM Sans', system-ui, sans-serif;
 
   min-height: 100vh;
   min-width: 320px;
@@ -30,6 +31,13 @@
   font-size: clamp(14.5px, 0.6rem + 0.35vw, 16px);
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
+}
+
+.pv h1,
+.pv h2,
+.pv h3 {
+  font-family: var(--pv-display);
+  text-wrap: balance;
 }
 
 html:has(.pv) { scroll-behavior: smooth; }
@@ -66,19 +74,21 @@ html:has(.pv) { scroll-behavior: smooth; }
   margin-inline: auto;
 }
 
-/* ---------- En-tête : fond plein, filet inférieur ---------- */
+/* ---------- En-tête : verre translucide mobile, filet architectural ---------- */
 .pv-header {
   position: sticky;
   top: 0;
   z-index: 50;
-  background: var(--pv-paper);
-  border-bottom: 1px solid var(--pv-line);
+  background: rgba(250, 249, 245, 0.88);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border-bottom: 1px solid rgba(20, 43, 94, 0.1);
 }
 .pv-header-inner {
   display: flex;
   align-items: center;
-  gap: clamp(12px, 2vw, 28px);
-  min-height: clamp(60px, 8vw, 72px);
+  gap: clamp(10px, 2vw, 28px);
+  min-height: 58px;
   width: min(100% - 2 * clamp(16px, 4vw, 56px), 1080px);
   margin-inline: auto;
 }
@@ -313,12 +323,17 @@ html:has(.pv) { scroll-behavior: smooth; }
   object-position: center 30%;
   z-index: -2;
 }
-/* Voile plat : un seul bleu, pour la lisibilité du texte sur la photo */
+/* Voile directionnel contrasté pour la lisibilité mobile & bureau */
 .pv-hero-scrim {
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: rgba(12, 27, 62, 0.62);
+  background: linear-gradient(
+    180deg,
+    rgba(10, 22, 52, 0.56) 0%,
+    rgba(10, 22, 52, 0.78) 62%,
+    rgba(10, 22, 52, 0.94) 100%
+  );
 }
 .pv-hero-inner {
   display: flex;
@@ -330,9 +345,9 @@ html:has(.pv) { scroll-behavior: smooth; }
 .pv-title {
   margin: 0;
   font-weight: 700;
-  font-size: clamp(1.9rem, 1.2rem + 3.6vw, 3.4rem);
-  line-height: 1.15;
-  letter-spacing: -0.01em;
+  font-size: clamp(2rem, 1.25rem + 3.6vw, 3.4rem);
+  line-height: 1.12;
+  letter-spacing: -0.025em;
   color: #fff;
 }
 .pv-lead {
@@ -794,12 +809,31 @@ html:has(.pv) { scroll-behavior: smooth; }
    · 1024-1440 (ordinateurs portables) · 1600+ (écrans de bureau)
    ================================================================== */
 
-/* Très petits téléphones (≤ 429 px) : en-tête compact */
+/* Très petits téléphones (≤ 429 px) : conserver la marque sur 1 ligne sans sous-titre */
 @media (max-width: 429.98px) {
-  .pv-brand-text { display: none; }
-  .pv-header-inner { gap: 10px; }
-  .pv-header-actions .pv-btn { padding: 0 12px; }
-  .pv-hero-actions .pv-btn { flex-basis: 100%; }
+  .pv-brand { min-width: 0; flex: 1 1 auto; }
+  .pv-brand-text { min-width: 0; }
+  .pv-brand-text small { display: none; }
+  .pv-brand-text strong {
+    font-family: var(--pv-display);
+    font-size: 11px;
+    line-height: 1.18;
+    letter-spacing: 0.03em;
+    white-space: normal;
+    max-width: 156px;
+  }
+  .pv-header-inner { gap: 8px; }
+  .pv-header-actions { gap: 6px; flex: 0 0 auto; }
+  .pv-header-actions .pv-btn { padding: 0 12px; border-radius: 10px; }
+  .pv-burger { border-radius: 10px; }
+  .pv-hero { min-height: min(74dvh, 560px); padding: 48px 0 52px; }
+  .pv-hero-actions .pv-btn { flex-basis: 100%; border-radius: 12px; }
+  .pv-facts,
+  .pv-notice,
+  .pv-channel,
+  .pv-contact-form,
+  .pv-figure,
+  .pv-cta { border-radius: 16px; }
 }
 
 /* Téléphones paysage & tablettes (≥ 560 px) */

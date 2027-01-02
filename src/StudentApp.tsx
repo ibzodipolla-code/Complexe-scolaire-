@@ -1,15 +1,16 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { addDoc, collection, doc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
 import { ArrowRight, Camera, Eye, Upload } from 'lucide-react';
-import SettingsScreen from '@/SettingsScreen';
-import Mailbox from '@/Mailbox';
 import AppShell, { type NavEntry } from '@/AppShell';
 import { AttachmentPreview } from '@/components/AttachmentPreview';
-import { CameraCaptureModal } from '@/components/CameraCaptureModal';
-import { DocumentViewer } from '@/components/DocumentViewer';
 import { LatexText } from '@/components/LatexText';
-import { QuizStudentPanel } from '@/components/QuizStudentPanel';
 import { Badge, EmptyState, FilterTabs, KpiStrip, MetaLine, Modal, PageHeader, SearchBar } from '@/components/ui';
+
+const SettingsScreen = lazy(() => import('@/SettingsScreen'));
+const Mailbox = lazy(() => import('@/Mailbox'));
+const CameraCaptureModal = lazy(() => import('@/components/CameraCaptureModal').then((m) => ({ default: m.CameraCaptureModal })));
+const DocumentViewer = lazy(() => import('@/components/DocumentViewer').then((m) => ({ default: m.DocumentViewer })));
+const QuizStudentPanel = lazy(() => import('@/components/QuizStudentPanel').then((m) => ({ default: m.QuizStudentPanel })));
 import { requestSubmissionAnalysis, storedAttachmentToBase64 } from '@/lib/aiClient';
 import { analyzeSubmissionText } from '@/lib/aiDetector';
 import { db, FIRESTORE_EPOCH, handleFirestoreError, OperationType, timestampToIso } from '@/lib/firebase';
@@ -355,14 +356,22 @@ export default function StudentApp({ profile }: { profile: Profile }) {
   if (active === 'settings') {
     return (
       <AppShell profile={profile} nav={nav} active={active} subPage={subPage} onNavigate={handleNavigate}>
-        <SettingsScreen profile={profile} resetSignal={navTick} onSectionChange={setSubPage} />
+        <div key="settings" className="view-stage">
+          <Suspense fallback={<div className="view-fallback" aria-busy="true" />}>
+            <SettingsScreen profile={profile} resetSignal={navTick} onSectionChange={setSubPage} />
+          </Suspense>
+        </div>
       </AppShell>
     );
   }
 
   return (
     <AppShell profile={profile} nav={nav} active={active} subPage={subPage} onNavigate={handleNavigate}>
-      {screens[active] ?? screens.overview}
+      <div key={active} className="view-stage">
+        <Suspense fallback={<div className="view-fallback" aria-busy="true" />}>
+          {screens[active] ?? screens.overview}
+        </Suspense>
+      </div>
 
       {submitting && (
         <Modal title={submitting.exercise.title} onClose={closeSubmit}>
@@ -467,21 +476,25 @@ export default function StudentApp({ profile }: { profile: Profile }) {
       )}
 
       {cameraOpen && (
-        <CameraCaptureModal
-          onCapture={(file) => {
-            setCameraOpen(false);
-            setSubmitting((cur) => (cur ? { ...cur, file, error: null } : cur));
-          }}
-          onClose={() => setCameraOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <CameraCaptureModal
+            onCapture={(file) => {
+              setCameraOpen(false);
+              setSubmitting((cur) => (cur ? { ...cur, file, error: null } : cur));
+            }}
+            onClose={() => setCameraOpen(false)}
+          />
+        </Suspense>
       )}
 
       {readerDoc && (
-        <DocumentViewer
-          path={readerDoc.path}
-          title={readerDoc.title}
-          onClose={() => setReaderDoc(null)}
-        />
+        <Suspense fallback={null}>
+          <DocumentViewer
+            path={readerDoc.path}
+            title={readerDoc.title}
+            onClose={() => setReaderDoc(null)}
+          />
+        </Suspense>
       )}
     </AppShell>
   );

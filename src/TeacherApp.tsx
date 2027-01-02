@@ -1,17 +1,20 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
 import { BookOpen, CheckCircle2, Download, FileSearch, Plus, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
-import SettingsScreen from '@/SettingsScreen';
-import Messenger from '@/Messenger';
-import Mailbox from '@/Mailbox';
 import AppShell, { type NavEntry } from '@/AppShell';
 import UserAvatar from '@/components/UserAvatar';
-import { AiAnalyzerModal, AiDetectionPanel, AiVerdictBadge } from '@/components/AiDetectionPanel';
+import { AiVerdictBadge } from '@/components/AiVerdictBadge';
 import { AttachmentPreview } from '@/components/AttachmentPreview';
-import { DocumentViewer } from '@/components/DocumentViewer';
 import { LatexText } from '@/components/LatexText';
-import { QuizTeacherPanel } from '@/components/QuizTeacherPanel';
 import { Badge, ConfirmDialog, EmptyState, Field, FilterTabs, KpiStrip, MetaLine, Modal, PageHeader, SearchBar } from '@/components/ui';
+
+const SettingsScreen = lazy(() => import('@/SettingsScreen'));
+const Messenger = lazy(() => import('@/Messenger'));
+const Mailbox = lazy(() => import('@/Mailbox'));
+const AiDetectionPanel = lazy(() => import('@/components/AiDetectionPanel').then((m) => ({ default: m.AiDetectionPanel })));
+const AiAnalyzerModal = lazy(() => import('@/components/AiDetectionPanel').then((m) => ({ default: m.AiAnalyzerModal })));
+const DocumentViewer = lazy(() => import('@/components/DocumentViewer').then((m) => ({ default: m.DocumentViewer })));
+const QuizTeacherPanel = lazy(() => import('@/components/QuizTeacherPanel').then((m) => ({ default: m.QuizTeacherPanel })));
 import { requestSubmissionAnalysis, storedAttachmentToBase64 } from '@/lib/aiClient';
 import { analyzeSubmissionText, computeCohortMatches, type CohortMatch, type DetectionReport } from '@/lib/aiDetector';
 import { downloadClassRosterPdf } from '@/lib/classPdf';
@@ -501,14 +504,22 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
   if (active === 'settings') {
     return (
       <AppShell profile={profile} nav={nav} active={active} subPage={subPage} onNavigate={handleNavigate}>
-        <SettingsScreen profile={profile} resetSignal={navTick} onSectionChange={setSubPage} />
+        <div key="settings" className="view-stage">
+          <Suspense fallback={<div className="view-fallback" aria-busy="true" />}>
+            <SettingsScreen profile={profile} resetSignal={navTick} onSectionChange={setSubPage} />
+          </Suspense>
+        </div>
       </AppShell>
     );
   }
 
   return (
     <AppShell profile={profile} nav={nav} active={active} subPage={subPage} onNavigate={handleNavigate} fullBleed={active === 'messenger'}>
-      {screens[active] ?? screens.overview}
+      <div key={active} className={active === 'messenger' ? 'view-stage is-full' : 'view-stage'}>
+        <Suspense fallback={<div className="view-fallback" aria-busy="true" />}>
+          {screens[active] ?? screens.overview}
+        </Suspense>
+      </div>
       {showCourseForm && (
         <OpenResourceForm
           collectionName="courses"
@@ -573,11 +584,13 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
         />
       )}
       {readerDoc && (
-        <DocumentViewer
-          path={readerDoc.path}
-          title={readerDoc.title}
-          onClose={() => setReaderDoc(null)}
-        />
+        <Suspense fallback={null}>
+          <DocumentViewer
+            path={readerDoc.path}
+            title={readerDoc.title}
+            onClose={() => setReaderDoc(null)}
+          />
+        </Suspense>
       )}
     </AppShell>
   );
@@ -1384,7 +1397,11 @@ function SubmissionsScreen({
           </table>
         </div>
       )}
-      {showAnalyzer && <AiAnalyzerModal onClose={() => setShowAnalyzer(false)} />}
+      {showAnalyzer && (
+        <Suspense fallback={null}>
+          <AiAnalyzerModal onClose={() => setShowAnalyzer(false)} />
+        </Suspense>
+      )}
     </>
   );
 }
@@ -2205,11 +2222,13 @@ function ReviewForm({
       )}
 
       <div style={{ marginTop: 12 }}>
-        <AiDetectionPanel
-          report={report}
-          cohortMatches={cohortMatches}
-          studentNameOf={(id) => studentMap[id]?.full_name ?? 'Élève'}
-        />
+        <Suspense fallback={null}>
+          <AiDetectionPanel
+            report={report}
+            cohortMatches={cohortMatches}
+            studentNameOf={(id) => studentMap[id]?.full_name ?? 'Élève'}
+          />
+        </Suspense>
       </div>
 
       <form onSubmit={submit} style={{ marginTop: 14 }}>

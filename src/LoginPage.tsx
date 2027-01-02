@@ -1,12 +1,11 @@
 import { FormEvent, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Eye, EyeOff, Loader2 } from 'lucide-react';
+import { Logo } from '@/components/BrandLogo';
 import { Field } from '@/components/ui';
 import { signIn } from '@/lib/auth';
 import type { Profile } from '@/types';
 
 export default function LoginPage({ onSignedIn }: { onSignedIn: (profile: Profile) => void }) {
-  const navigate = useNavigate();
   const [identifiant, setIdentifiant] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -71,7 +70,7 @@ export default function LoginPage({ onSignedIn }: { onSignedIn: (profile: Profil
 
       <main className="auth-form-pane">
         <div className="auth-form-box">
-          <button className="back-home" type="button" onClick={() => navigate('/')}>
+          <button className="back-home" type="button" onClick={() => { window.location.href = '/'; }}>
             <ArrowLeft size={15} /> Retour au site
           </button>
 
@@ -142,14 +141,4 @@ export default function LoginPage({ onSignedIn }: { onSignedIn: (profile: Profil
   );
 }
 
-export function Logo({ size = 34 }: { size?: number }) {
-  return (
-    <img
-      className="official-logo"
-      src="/1797890145116.png"
-      alt="Logo du Complexe Scolaire Scientifique d’Excellence"
-      referrerPolicy="no-referrer"
-      style={{ width: size, height: size }}
-    />
-  );
-}
+export { Logo };

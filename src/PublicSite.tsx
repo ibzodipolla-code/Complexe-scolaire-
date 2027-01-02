@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { Link, NavLink } from 'react-router-dom';
 import { MapPin, X } from 'lucide-react';
-import { Logo } from '@/LoginPage';
+import { Logo } from '@/components/BrandLogo';
 import {
   IconHome,
   IconPhotoStack,

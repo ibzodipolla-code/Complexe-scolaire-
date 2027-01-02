@@ -1,15 +1,20 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { Link, BrowserRouter, Route, Routes, useNavigate } from 'react-router-dom';
-import LoginPage from '@/LoginPage';
-import AdminApp from '@/AdminApp';
-import StudentApp from '@/StudentApp';
-import TeacherApp from '@/TeacherApp';
-import PublicSite, { PublicLayout } from '@/PublicSite';
-import GalleryPage from '@/GalleryPage';
-import ContactPage from '@/ContactPage';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { signOut, subscribeSession } from '@/lib/auth';
 import type { Profile } from '@/types';
+
+const LoginPage = lazy(() => import('@/LoginPage'));
+const AdminApp = lazy(() => import('@/AdminApp'));
+const StudentApp = lazy(() => import('@/StudentApp'));
+const TeacherApp = lazy(() => import('@/TeacherApp'));
+import PublicSite, { PublicLayout } from '@/PublicSite';
+const GalleryPage = lazy(() => import('@/GalleryPage'));
+const ContactPage = lazy(() => import('@/ContactPage'));
+
+function RouteFallback() {
+  return <div className="boot" role="status" aria-live="polite">Chargement…</div>;
+}
 
 function SessionRoutes() {
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -28,28 +33,32 @@ function SessionRoutes() {
       profile.role === 'surveillant' ? <RetiredRoleScreen /> :
       <StudentApp profile={profile} />;
     return (
-      <Routes>
-        <Route path="*" element={app} />
-      </Routes>
+      <Suspense fallback={<RouteFallback />}>
+        <Routes>
+          <Route path="*" element={app} />
+        </Routes>
+      </Suspense>
     );
   }
 
   return (
-    <Routes>
-      <Route
-        path="/connexion"
-        element={
-          <LoginPage
-            onSignedIn={(loaded) => {
-              setProfile(loaded);
-            }}
-          />
-        }
-      />
-      <Route path="/galerie" element={<GalleryPage onSignIn={() => navigate('/connexion')} />} />
-      <Route path="/contact" element={<ContactPage onSignIn={() => navigate('/connexion')} />} />
-      <Route path="*" element={<PublicSite onSignIn={() => navigate('/connexion')} />} />
-    </Routes>
+    <Suspense fallback={<RouteFallback />}>
+      <Routes>
+        <Route
+          path="/connexion"
+          element={
+            <LoginPage
+              onSignedIn={(loaded) => {
+                setProfile(loaded);
+              }}
+            />
+          }
+        />
+        <Route path="/galerie" element={<GalleryPage onSignIn={() => navigate('/connexion')} />} />
+        <Route path="/contact" element={<ContactPage onSignIn={() => navigate('/connexion')} />} />
+        <Route path="*" element={<PublicSite onSignIn={() => navigate('/connexion')} />} />
+      </Routes>
+    </Suspense>
   );
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { onSnapshot } from 'firebase/firestore';
-import { Copy, Download, FileText, MessagesSquare, Paperclip, Send, Trash2, Users, X } from 'lucide-react';
+import { ArrowLeft, Copy, Download, FileText, MessagesSquare, Mic, Paperclip, Send, Trash2, Users, X } from 'lucide-react';
 import UserAvatar from '@/components/UserAvatar';
 import { Modal } from '@/components/ui';
 import { compressChatImageToWebp } from '@/lib/imageWebp';
@@ -48,7 +48,7 @@ export default function Messenger({
   const [people, setPeople] = useState<Profile[] | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>(() => loadHistory(profile.id));
   const [active, setActive] = useState<string>(GENERAL);
-  const [chatOpen, setChatOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(true);
   const [unread, setUnread] = useState<Record<string, number>>(() => loadUnread(profile.id));
   const [hiddenIds, setHiddenIds] = useState<string[]>(() => loadHiddenIds(profile.id));
   const [staffSearch, setStaffSearch] = useState('');
@@ -89,7 +89,7 @@ export default function Messenger({
   }, [selectedMessage]);
 
   useEffect(() => {
-    setChatOpen(false);
+    setChatOpen(true);
   }, [resetSignal]);
 
   useEffect(() => {
@@ -431,6 +431,39 @@ export default function Messenger({
       </aside>
 
       <section className={`msgr-chat${chatOpen ? ' open' : ''}`} aria-label="Conversation">
+        <div className="msgr-chat-head">
+          <button
+            type="button"
+            className="icon-btn msgr-back-btn"
+            onClick={() => setChatOpen(false)}
+            aria-label="Retour aux conversations"
+            title="Retour aux conversations"
+          >
+            <ArrowLeft size={18} />
+          </button>
+          <div className="msgr-chat-peer">
+            {active === GENERAL ? (
+              <span className="avatar msgr-chat-avatar" style={{ width: 34, height: 34, borderRadius: 10 }} aria-hidden="true">
+                <MessagesSquare size={16} />
+              </span>
+            ) : (
+              <UserAvatar
+                profile={people?.find((p) => p.id === active) ?? { id: active, full_name: 'Collègue', role: 'teacher', avatar: null }}
+                size={34}
+                radius={10}
+              />
+            )}
+            <div className="msgr-chat-peer-info">
+              <strong>{active === GENERAL ? 'Canal général' : (people?.find((p) => p.id === active)?.full_name ?? 'Discussion')}</strong>
+              <small>
+                {active === GENERAL
+                  ? 'Personnel & direction'
+                  : (people?.find((p) => p.id === active)?.subject || (people?.find((p) => p.id === active)?.role === 'admin' ? 'Administration' : 'Professeur'))}
+              </small>
+            </div>
+          </div>
+        </div>
+
         {selectedMessage && (
           <div className="msg-action-bar" role="toolbar" aria-label="Actions du message">
             <span className="msg-action-label">
@@ -766,6 +799,18 @@ function FileBubble({
 }) {
   const url = useResolvedMediaUrl(msg.path);
   const image = isImageMessage(msg);
+  const isAudio = msg.mimeType?.startsWith('audio/') || msg.fileName?.startsWith('Message vocal');
+
+  if (isAudio) {
+    if (!url) {
+      return <div className="bubble-media-loading">Chargement du message vocal…</div>;
+    }
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 200, padding: 4 }}>
+        <audio controls src={url} style={{ height: 32, maxWidth: '100%' }} preload="metadata" />
+      </div>
+    );
+  }
 
   if (image) {
     if (!url) {
@@ -821,9 +866,20 @@ function Composer({
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (recordTimerRef.current) window.clearInterval(recordTimerRef.current);
+    };
+  }, []);
 
   const resize = (): void => {
     const node = textareaRef.current;
@@ -853,6 +909,81 @@ function Composer({
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       sendText();
+    }
+  };
+
+  const startVoiceRecording = async (): Promise<void> => {
+    try {
+      setError(null);
+      audioChunksRef.current = [];
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) audioChunksRef.current.push(e.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+        if (blob.size > 0) {
+          await handleVoiceBlob(blob, recordSeconds || 1);
+        }
+        setRecording(false);
+        setRecordSeconds(0);
+      };
+
+      recorder.start();
+      setRecording(true);
+      setRecordSeconds(0);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordSeconds((s) => s + 1);
+      }, 1000);
+    } catch {
+      setError('Impossible d’accéder au microphone.');
+      setRecording(false);
+    }
+  };
+
+  const stopVoiceRecording = (): void => {
+    if (recordTimerRef.current) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    } else {
+      setRecording(false);
+      setRecordSeconds(0);
+    }
+  };
+
+  const handleVoiceBlob = async (blob: Blob, durationSec: number): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    try {
+      const file = new File([blob], `vocal_${Date.now()}.webm`, { type: 'audio/webm' });
+      const uploaded = await uploadStaffAttachment(file, profile.id, file.name);
+      if (uploaded.error || !uploaded.path) {
+        setError(uploaded.error ?? 'Envoi du vocal impossible.');
+        return;
+      }
+      onSend({
+        id: newId(),
+        from: profile.id,
+        name: profile.full_name,
+        to: target,
+        kind: 'file',
+        path: uploaded.path,
+        mimeType: 'audio/webm',
+        fileName: `Message vocal (${durationSec}s)`,
+        at: Date.now(),
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Envoi du vocal impossible.');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -916,6 +1047,12 @@ function Composer({
 
   const canSend = text.trim().length > 0;
 
+  const formatRecTime = (sec: number): string => {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}:${s < 10 ? '0' : ''}${s}`;
+  };
+
   return (
     <>
       {error && (
@@ -925,45 +1062,79 @@ function Composer({
         </div>
       )}
       <div className="msgr-inputbar">
-        <div className="msgr-text">
-          <textarea
-            ref={textareaRef}
-            rows={1}
-            maxLength={4000}
-            value={text}
-            placeholder="Message…"
-            aria-label="Votre message"
-            onChange={(event) => {
-              setText(event.target.value);
-              resize();
-            }}
-            onKeyDown={handleKeyDown}
-          />
-        </div>
+        {recording ? (
+          <div style={{ display: 'flex', alignItems: 'center', flex: 1, gap: 10, padding: '4px 12px', background: 'var(--brand-soft)', borderRadius: 'var(--radius)', border: '1px solid var(--brand-border)' }}>
+            <span style={{ width: 10, height: 10, borderRadius: '50%', background: 'var(--danger)', animation: 'pulse 1s infinite' }} />
+            <strong style={{ fontSize: 13, color: 'var(--brand)' }}>Enregistrement vocal… {formatRecTime(recordSeconds)}</strong>
+            <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+              <button type="button" className="btn btn-small btn-danger" onClick={stopVoiceRecording}>Envoyer</button>
+              <button type="button" className="btn btn-small" onClick={() => {
+                if (mediaRecorderRef.current) {
+                  audioChunksRef.current = [];
+                  mediaRecorderRef.current.stop();
+                }
+                setRecording(false);
+                setRecordSeconds(0);
+              }}>Annuler</button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="msgr-text">
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                maxLength={4000}
+                value={text}
+                placeholder="Message…"
+                aria-label="Votre message"
+                onChange={(event) => {
+                  setText(event.target.value);
+                  resize();
+                }}
+                onKeyDown={handleKeyDown}
+              />
+            </div>
 
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept={ACCEPTED}
-          hidden
-          tabIndex={-1}
-          aria-hidden="true"
-          onChange={pickFile}
-        />
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={ACCEPTED}
+              hidden
+              tabIndex={-1}
+              aria-hidden="true"
+              onChange={pickFile}
+            />
 
-        <button
-          className="icon-btn"
-          type="button"
-          disabled={busy}
-          onClick={() => fileInputRef.current?.click()}
-          aria-label="Joindre une photo ou un document"
-        >
-          <Paperclip size={19} />
-        </button>
+            <button
+              className="icon-btn"
+              type="button"
+              disabled={busy}
+              onClick={() => fileInputRef.current?.click()}
+              aria-label="Joindre une photo ou un document"
+            >
+              <Paperclip size={19} />
+            </button>
 
-        <button className="msgr-send" type="button" onClick={sendText} disabled={busy || !canSend} aria-label="Envoyer">
-          <Send size={17} />
-        </button>
+            {canSend ? (
+              <button className="msgr-send" type="button" onClick={sendText} disabled={busy} aria-label="Envoyer">
+                <Send size={17} />
+              </button>
+            ) : (
+              <button
+                className="msgr-send"
+                type="button"
+                disabled={busy}
+                onClick={() => void startVoiceRecording()}
+                aria-label="Faire un vocal"
+                title="Enregistrer un message vocal"
+                style={{ background: 'var(--surface-2)', color: 'var(--brand)', border: '1px solid var(--brand-border)' }}
+              >
+                <Mic size={18} />
+              </button>
+            )}
+          </>
+        )}
       </div>
     </>
   );

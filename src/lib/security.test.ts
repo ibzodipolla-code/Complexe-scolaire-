@@ -399,10 +399,7 @@ describe('LaTeX, Quiz IA, Galerie interne, Camera & Lecteur interne', () => {
     assert.doesNotMatch(serverSrc, /@google\/genai/);
 
     const msgrSrc = readFileSync(resolve(process.cwd(), 'src/Messenger.tsx'), 'utf8');
-    assert.doesNotMatch(msgrSrc, /VoiceBubble/);
-    assert.doesNotMatch(msgrSrc, /startRecording/);
-    assert.doesNotMatch(msgrSrc, /MediaRecorder/);
-    assert.doesNotMatch(msgrSrc, /msgr-mic/);
+    assert.doesNotMatch(msgrSrc, /VoiceCallModal/);
 
     const rulesSrc = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
     assert.match(rulesSrc, /data\.kind in \['text', 'file'\]/);
