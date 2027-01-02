@@ -30,9 +30,8 @@ export function IconMenuDock({
 }: IconProps & { open?: boolean }) {
   if (open) {
     return (
-      <svg {...baseProps({ size, strokeWidth, ...rest })}>
-        <rect x="3.5" y="3.5" width="17" height="17" rx="5.5" fill="currentColor" fillOpacity="0.16" strokeOpacity="0.45" />
-        <path d="M9 9l6 6M15 9l-6 6" />
+      <svg {...baseProps({ size, strokeWidth: 2, ...rest })}>
+        <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />
       </svg>
     );
   }
@@ -132,6 +131,27 @@ export function IconTrashRestore(p: IconProps) {
       />
       <path d="M4.5 7.5h15M9.5 7.5V5.2a1.2 1.2 0 0 1 1.2-1.2h2.6a1.2 1.2 0 0 1 1.2 1.2v2.3" />
       <path d="M10.2 11.2v5.3M13.8 11.2v5.3" />
+    </svg>
+  );
+}
+
+export function IconSetupSteps(p: IconProps) {
+  return (
+    <svg {...baseProps(p)}>
+      <rect x="3.5" y="4" width="17" height="16" rx="2.8" fill="currentColor" fillOpacity="0.14" />
+      <path d="M7.5 9h9M7.5 13h9M7.5 17h5.5" />
+      <circle cx="17" cy="17" r="1.5" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function IconBookStack(p: IconProps) {
+  return (
+    <svg {...baseProps(p)}>
+      <path d="M5 4.8h12a2 2 0 0 1 2 2v11.7H7a2 2 0 0 0-2 2V4.8z" fill="currentColor" fillOpacity="0.16" />
+      <path d="M5 18.5a2 2 0 0 1 2-2h12V6.8a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v11.7z" />
+      <path d="M5 18.5A2 2 0 0 0 7 20.5h12" />
+      <path d="M9 9.2h6.5M9 12.6h4.2" />
     </svg>
   );
 }

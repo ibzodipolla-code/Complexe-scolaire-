@@ -1,14 +1,17 @@
+import '@/index.css';
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, orderBy, query, serverTimestamp, setDoc, updateDoc, where } from 'firebase/firestore';
-import { ArrowLeftRight, BookOpen, Check, ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, Lock, MoreHorizontal, Pencil, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { ArrowLeftRight, BookOpen, Check, ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, FileText, Lock, MoreHorizontal, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import AppShell, { type NavEntry } from '@/AppShell';
 
 const SettingsScreen = lazy(() => import('@/SettingsScreen'));
 const Messenger = lazy(() => import('@/Messenger'));
 const Mailbox = lazy(() => import('@/Mailbox'));
+const AdminAiAgent = lazy(() => import('@/components/AdminAiAgent'));
+import { ClassRosterA4Modal, type RosterTrackFilter } from '@/components/ClassRosterA4Modal';
 import UserAvatar from '@/components/UserAvatar';
 import { GalleryImage } from '@/components/GalleryImage';
-import { Badge, ConfirmDialog, EmptyState, Field, FilterTabs, KpiStrip, MetaLine, Modal, PageHeader, SearchBar } from '@/components/ui';
+import { Badge, ConfirmDialog, EmptyState, Field, FilterTabs, MetaLine, Modal, PageHeader, SearchBar } from '@/components/ui';
 import { db, FIRESTORE_EPOCH, handleFirestoreError, OperationType, timestampToIso } from '@/lib/firebase';
 import {
   createSchoolAccountInDb,
@@ -26,7 +29,9 @@ import {
   createSubjectInDb,
   deleteClassFromDb,
   deleteSchoolAccount,
+  deleteSubjectInDb,
   deleteWithTrash,
+  fetchAllClassSubjects,
   fetchContactChannels,
   fetchContactRequests,
   fetchGalleryAdmin,
@@ -37,15 +42,18 @@ import {
   purgeObsoleteAccounts,
   purgeTrashEntry,
   restoreFromTrash,
+  saveClassSubjects,
   subscribeClasses,
   type ContactChannel,
   type ContactRequest,
   type GalleryItem,
+  type TeacherAssignment,
   type TrashEntry,
 } from '@/lib/school';
-import { formatDate, formatDateTime, identifierOf, type Announcement, type ClassInfo, type Profile, type StudentRequest, type Subject } from '@/types';
+import { formatDate, formatDateTime, identifierOf, type Announcement, type ClassInfo, type ClassSubjectsMap, type Profile, type StudentRequest, type Subject } from '@/types';
 import {
   IconAccountId,
+  IconBookStack,
   IconChat,
   IconContactBook,
   IconGauge,
@@ -55,18 +63,22 @@ import {
   IconMegaphone,
   IconOpenBook,
   IconTrashRestore,
+  IconUsers,
 } from '@/icons';
 
 export type Track = 'ecole' | 'renforcement';
 
 const nav: NavEntry[] = [
   { id: 'overview', label: 'Vue générale', icon: <IconGauge /> },
+  { id: 'ai_agent', label: 'Assistant IA', icon: <Sparkles size={18} />, hiddenInMenu: true },
   { id: 'messenger', label: 'Messagerie', icon: <IconChat /> },
   { id: 'mailbox', label: 'Boîte mail', icon: <IconMail /> },
-  { id: 'accounts', label: 'Comptes', icon: <IconAccountId /> },
+  { id: 'students', label: 'Élève', icon: <IconUsers /> },
+  { id: 'teachers', label: 'Professeur', icon: <IconAccountId /> },
   { id: 'classes', label: 'Classes', icon: <IconOpenBook /> },
+  { id: 'subjects', label: 'Matières', icon: <IconBookStack /> },
   { id: 'requests', label: 'Demandes', icon: <IconInbox /> },
-  { id: 'announcements', label: 'Annonces', icon: <IconMegaphone /> },
+  { id: 'announcements', label: 'Annonces', icon: <IconMegaphone />, hiddenInMenu: true },
   { id: 'gallery', label: 'Galerie', icon: <IconGallery /> },
   { id: 'contact', label: 'Contact', icon: <IconContactBook /> },
   { id: 'trash', label: 'Corbeille', icon: <IconTrashRestore /> },
@@ -124,6 +136,7 @@ type CreatedAccount = {
   identifiant: string;
   password: string;
   fullName: string;
+  defaultRole?: 'student' | 'teacher';
   defaultClassId?: string;
   defaultTrack?: Track;
 } | null;
@@ -133,17 +146,26 @@ type RenameState = { profile: Profile } | null;
 type PasswordResetState = { profile: Profile } | null;
 type PlacementState = { profile: Profile } | null;
 
-function levelLabelOf(level: number): string {
-  if (level === 2) return 'Seconde';
-  if (level === 1) return 'Première';
-  if (level === 0) return 'Terminale';
-  return `Niveau ${level}`;
+function levelLabelOf(level: number, className = ''): string {
+  const normalized = className
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (/^(6\b|6e|6eme|sixieme|5\b|5e|5eme|cinquieme|4\b|4e|4eme|quatrieme|3\b|3e|3eme|troisieme)/.test(normalized) || (level >= 3 && level <= 6)) {
+    return 'Collège';
+  }
+  if (/^(2nd|2nde|seconde)/.test(normalized) || level === 2) return 'Seconde';
+  if (/^(1re|1ere|premiere)/.test(normalized) || level === 1) return 'Première';
+  if (/terminale|\btle\b|\bterm\b/.test(normalized)) return 'Terminale';
+  return normalized ? 'Classe' : 'Terminale';
 }
 
 export default function AdminApp({ profile }: { profile: Profile }) {
   const [active, setActive] = useState('overview');
   const [subPage, setSubPage] = useState<string | null>(null);
   const [navTick, setNavTick] = useState(0);
+  const [aiFocusTick, setAiFocusTick] = useState(0);
   const [focusedClassId, setFocusedClassId] = useState<string | null>(null);
   const handleNavigate = (id: string): void => {
     setActive(id);
@@ -151,10 +173,16 @@ export default function AdminApp({ profile }: { profile: Profile }) {
     if (id === 'classes') setFocusedClassId(null);
     setNavTick((n) => n + 1);
   };
+  const openAiAgent = (): void => {
+    setAiFocusTick((n) => n + 1);
+    handleNavigate('ai_agent');
+  };
   const [students, setStudents] = useState<Profile[]>([]);
   const [teachers, setTeachers] = useState<Profile[]>([]);
   const [classes, setClasses] = useState<ClassInfo[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [classSubjectsMap, setClassSubjectsMap] = useState<ClassSubjectsMap>({});
+  const [teacherAssignmentsMap, setTeacherAssignmentsMap] = useState<Record<string, TeacherAssignment[]>>({});
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [requests, setRequests] = useState<StudentRequest[]>([]);
   const [loading, setLoading] = useState(true);
@@ -170,36 +198,41 @@ export default function AdminApp({ profile }: { profile: Profile }) {
     try {
       await purgeObsoleteAccounts();
 
-      const [sts, tcsSnap, clsSnap, subList, annSnap, reqsSnap] = await Promise.all([
+      const [sts, tcsSnap, clsSnap, subList, classSubMap, annSnap, reqsSnap] = await Promise.all([
         fetchProfilesOfStudents(null),
         getDocs(query(collection(db, 'profiles'), where('role', '==', 'teacher'), limit(200))),
         getDocs(query(collection(db, 'classes'), where('level', '>=', 0), limit(50))),
         fetchSubjects(),
+        fetchAllClassSubjects(),
         getDocs(query(collection(db, 'announcements'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(100))),
         getDocs(query(collection(db, 'student_requests'), where('status', '==', 'pending'), limit(100))),
       ]);
 
       setStudents(sts);
       setSubjects(subList);
-      setTeachers(
-        tcsSnap.docs
-          .map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              full_name: String(data.full_name ?? ''),
-              email: String(data.email ?? ''),
-              identifiant: typeof data.identifiant === 'string' ? data.identifiant : undefined,
-              role: 'teacher' as const,
-              class_id: (data.class_id as string | null) ?? null,
-              track: (data.track as Profile['track']) ?? null,
-              can_add_reinforcement: data.can_add_reinforcement === true,
-              avatar: typeof data.avatar === 'string' ? data.avatar : null,
-              subject: typeof data.subject === 'string' ? data.subject : null,
-            };
-          })
-          .sort((a, b) => a.full_name.localeCompare(b.full_name, 'fr')),
+      setClassSubjectsMap(classSubMap);
+      const teacherList = tcsSnap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            full_name: String(data.full_name ?? ''),
+            email: String(data.email ?? ''),
+            identifiant: typeof data.identifiant === 'string' ? data.identifiant : undefined,
+            role: 'teacher' as const,
+            class_id: (data.class_id as string | null) ?? null,
+            track: (data.track as Profile['track']) ?? null,
+            can_add_reinforcement: data.can_add_reinforcement === true,
+            avatar: typeof data.avatar === 'string' ? data.avatar : null,
+            subject: typeof data.subject === 'string' ? data.subject : null,
+          };
+        })
+        .sort((a, b) => a.full_name.localeCompare(b.full_name, 'fr'));
+      setTeachers(teacherList);
+      const assignPairs = await Promise.all(
+        teacherList.map(async (t) => [t.id, await fetchTeacherAssignmentDetails(t.id)] as const),
       );
+      setTeacherAssignmentsMap(Object.fromEntries(assignPairs));
 
       setClasses(
         clsSnap.docs
@@ -265,21 +298,30 @@ export default function AdminApp({ profile }: { profile: Profile }) {
     });
   };
 
+  const handleClassSubjectsUpdated = (classId: string, nextSubjects: string[]): void => {
+    setClassSubjectsMap((cur) => ({ ...cur, [classId]: nextSubjects }));
+  };
+
   const screens: Record<string, ReactNode> = {
     overview: (
       <AdminOverview
+        classesCount={classes.length}
+        studentsCount={students.length}
+        teachersCount={teachers.length}
+        subjectsCount={subjects.length}
+      />
+    ),
+    ai_agent: (
+      <AdminAiAgent
+        adminProfile={profile}
+        classes={classes}
+        subjects={subjects}
+        classSubjectsMap={classSubjectsMap}
         students={students}
         teachers={teachers}
-        classes={classes}
-        requests={requests}
         announcements={announcements}
-        classNameOf={classNameOf}
-        onNavigate={handleNavigate}
-        onOpenClass={(classId) => {
-          setFocusedClassId(classId);
-          handleNavigate('classes');
-        }}
-        onNewAccount={() => setCreated({ identifiant: '', password: '', fullName: '' })}
+        autoFocusTrigger={aiFocusTick}
+        onDataChanged={() => void loadAll()}
       />
     ),
     messenger: <Messenger profile={profile} resetSignal={navTick} onConversationChange={setSubPage} />,
@@ -303,16 +345,26 @@ export default function AdminApp({ profile }: { profile: Profile }) {
         onDetailChange={setSubPage}
       />
     ),
-    accounts: (
-      <AccountsScreen
+    students: (
+      <StudentsScreen
         students={students}
-        teachers={teachers}
         classes={classes}
         classNameOf={classNameOf}
-        onNew={() => setCreated({ identifiant: '', password: '', fullName: '' })}
+        onNew={() => setCreated({ identifiant: '', password: '', fullName: '', defaultRole: 'student' })}
+        onEditPlacement={(student) => setEditingPlacement({ profile: student })}
+        onRename={(target) => setRenaming({ profile: target })}
+        onChangePassword={(target) => setResettingPassword({ profile: target })}
+        onUpdated={() => void loadAll()}
+      />
+    ),
+    teachers: (
+      <TeachersScreen
+        teachers={teachers}
+        teacherAssignmentsMap={teacherAssignmentsMap}
+        classNameOf={classNameOf}
+        onNew={() => setCreated({ identifiant: '', password: '', fullName: '', defaultRole: 'teacher' })}
         onAssign={(teacher) => setAssigning({ teacher })}
         onEditSubject={(teacher) => setEditingSubject({ teacher })}
-        onEditPlacement={(student) => setEditingPlacement({ profile: student })}
         onRename={(target) => setRenaming({ profile: target })}
         onChangePassword={(target) => setResettingPassword({ profile: target })}
         onUpdated={() => void loadAll()}
@@ -323,9 +375,14 @@ export default function AdminApp({ profile }: { profile: Profile }) {
         classes={classes}
         students={students}
         teachers={teachers}
+        subjects={subjects}
+        classSubjectsMap={classSubjectsMap}
         selectedClassId={focusedClassId}
         onSelectClass={setFocusedClassId}
         onClassLabelChange={setSubPage}
+        onOpenSubjectsStudio={() => handleNavigate('subjects')}
+        onClassSubjectsSaved={handleClassSubjectsUpdated}
+        onAssignTeacher={(teacher) => setAssigning({ teacher })}
         onNewStudentInClass={(classId, track) =>
           setCreated({
             identifiant: '',
@@ -340,6 +397,15 @@ export default function AdminApp({ profile }: { profile: Profile }) {
         onChangePassword={(target) => setResettingPassword({ profile: target })}
         onDeleted={() => void loadAll()}
         onClassesChanged={() => void loadAll()}
+      />
+    ),
+    subjects: (
+      <SubjectsStudioScreen
+        subjects={subjects}
+        classes={classes}
+        classSubjectsMap={classSubjectsMap}
+        onSubjectAdded={handleSubjectAdded}
+        onUpdated={() => void loadAll()}
       />
     ),
     requests: (
@@ -374,9 +440,35 @@ export default function AdminApp({ profile }: { profile: Profile }) {
     trash: <TrashAdmin />,
   };
 
+  const floatingAiBar = (
+    <div className="overview-ai-bar" role="region" aria-label="Accès rapide Assistant IA">
+      <span className="overview-ai-icon" aria-hidden="true">
+        <Sparkles size={17} />
+      </span>
+      <input
+        type="text"
+        readOnly
+        className="overview-ai-input"
+        placeholder="Demander à l’assistant IA…"
+        aria-label="Ouvrir l’assistant IA"
+        onClick={openAiAgent}
+        onFocus={(e) => {
+          e.currentTarget.blur();
+          openAiAgent();
+        }}
+      />
+    </div>
+  );
+
   if (active === 'settings') {
     return (
-      <AppShell profile={profile} nav={nav} active={active} subPage={subPage} onNavigate={handleNavigate}>
+      <AppShell
+        profile={profile}
+        nav={nav}
+        active={active}
+        subPage={subPage}
+        onNavigate={handleNavigate}
+      >
         <div key="settings" className="view-stage">
           <Suspense fallback={<div className="view-fallback" aria-busy="true" />}>
             <SettingsScreen profile={profile} resetSignal={navTick} onSectionChange={setSubPage} />
@@ -386,9 +478,20 @@ export default function AdminApp({ profile }: { profile: Profile }) {
     );
   }
 
+  const isFullBleed = active === 'messenger' || active === 'ai_agent';
+  const showFloatingAiBar = active === 'overview';
+
   return (
-    <AppShell profile={profile} nav={nav} active={active} subPage={subPage} onNavigate={handleNavigate} fullBleed={active === 'messenger'}>
-      <div key={active} className={active === 'messenger' ? 'view-stage is-full' : 'view-stage'}>
+    <AppShell
+      profile={profile}
+      nav={nav}
+      active={active}
+      subPage={subPage}
+      onNavigate={handleNavigate}
+      fullBleed={isFullBleed}
+      floatingBar={showFloatingAiBar ? floatingAiBar : null}
+    >
+      <div key={active} className={isFullBleed ? 'view-stage is-full' : 'view-stage'}>
         <Suspense fallback={<div className="view-fallback" aria-busy="true" />}>
           {screens[active] ?? screens.overview}
         </Suspense>
@@ -429,6 +532,7 @@ export default function AdminApp({ profile }: { profile: Profile }) {
         nextStudentSeq={nextAccountSequence(students, 'ETU')}
         nextTeacherSeq={nextAccountSequence(teachers, 'ENS')}
         open={created !== null && !created.identifiant}
+        defaultRole={created?.defaultRole}
         defaultClassId={created?.defaultClassId}
         defaultTrack={created?.defaultTrack}
         onClose={() => setCreated(null)}
@@ -492,145 +596,39 @@ export default function AdminApp({ profile }: { profile: Profile }) {
 /* =============== Vue générale =============== */
 
 function AdminOverview({
-  students,
-  teachers,
-  classes,
-  requests,
-  announcements,
-  classNameOf,
-  onNavigate,
-  onOpenClass,
-  onNewAccount,
+  classesCount,
+  studentsCount,
+  teachersCount,
+  subjectsCount,
 }: {
-  students: Profile[];
-  teachers: Profile[];
-  classes: ClassInfo[];
-  requests: StudentRequest[];
-  announcements: Announcement[];
-  classNameOf: (id: string | null) => string;
-  onNavigate: (tab: string) => void;
-  onOpenClass: (classId: string) => void;
-  onNewAccount: () => void;
+  classesCount: number;
+  studentsCount: number;
+  teachersCount: number;
+  subjectsCount: number;
 }) {
-  const courseStudentsCount = students.filter((s) => s.track !== 'renforcement').length;
-  const reinforcementStudentsCount = students.filter((s) => s.track === 'renforcement').length;
-
   return (
-    <>
-      <PageHeader
-        title="Vue générale"
-        action={
-          <button className="btn btn-primary" type="button" onClick={onNewAccount}>
-            <Plus size={15} /> Nouveau compte
-          </button>
-        }
-      />
+    <div className="overview-minimal-page">
+      <PageHeader title="Vue générale" />
 
-      <KpiStrip
-        items={[
-          { label: 'Élèves en cours', value: courseStudentsCount },
-          { label: 'Élèves en renforcement', value: reinforcementStudentsCount },
-          { label: 'Professeurs', value: teachers.length },
-          { label: 'Classes', value: classes.length },
-          { label: 'Demandes', value: requests.length },
-        ]}
-      />
-
-      <div className="workspace-grid">
-        <div>
-          <section className="panel">
-            <div className="panel-head">
-              <h2>Classes</h2>
-              <button className="link" type="button" onClick={() => onNavigate('classes')}>
-                Gérer
-              </button>
-            </div>
-            {classes.length === 0 ? (
-              <EmptyState icon={<IconAccountId size={24} />} title="Aucune classe" />
-            ) : (
-              classes.map((cls) => {
-                const classStudents = students.filter((s) => s.class_id === cls.id);
-                const courseCount = classStudents.filter((s) => s.track !== 'renforcement').length;
-                const reinfCount = classStudents.filter((s) => s.track === 'renforcement').length;
-                const total = classStudents.length;
-                const coursePct = total > 0 ? (courseCount / total) * 100 : 0;
-                const reinfPct = total > 0 ? (reinfCount / total) * 100 : 0;
-                return (
-                  <button
-                    type="button"
-                    className="row overview-class-row"
-                    key={cls.id}
-                    onClick={() => onOpenClass(cls.id)}
-                  >
-                    <div>
-                      <strong>{cls.name}</strong>
-                      <small>
-                        {total === 0
-                          ? 'Aucun élève'
-                          : `${courseCount} en cours · ${reinfCount} en renforcement`}
-                      </small>
-                    </div>
-                    <div className="overview-class-right">
-                      {total > 0 && (
-                        <div className="track-split-bar overview-mini-bar" aria-hidden="true">
-                          <span className="track-split-course" style={{ width: `${coursePct}%` }} />
-                          <span className="track-split-reinf" style={{ width: `${reinfPct}%` }} />
-                        </div>
-                      )}
-                      <span className="mono-id">{total}</span>
-                    </div>
-                  </button>
-                );
-              })
-            )}
-          </section>
-
-          {requests.length > 0 && (
-            <section className="panel">
-              <div className="panel-head">
-                <h2>Demandes</h2>
-                <button className="link" type="button" onClick={() => onNavigate('requests')}>
-                  Traiter ({requests.length})
-                </button>
-              </div>
-              {requests.slice(0, 4).map((req) => (
-                <div className="row" key={req.id}>
-                  <div>
-                    <strong>{req.full_name}</strong>
-                    <MetaLine items={[classNameOf(req.class_id), req.track === 'renforcement' ? 'Renforcement' : 'En cours', formatDate(req.created_at)]} />
-                  </div>
-                  <Badge tone="amber">En attente</Badge>
-                </div>
-              ))}
-            </section>
-          )}
+      <section className="overview-kpi-grid" aria-label="Indicateurs clés de l’établissement">
+        <div className="overview-kpi-card">
+          <span>Classes</span>
+          <strong className="tabular-nums">{classesCount}</strong>
         </div>
-
-        <div>
-          <section className="panel">
-            <div className="panel-head">
-              <h2>Annonces</h2>
-              <button className="link" type="button" onClick={() => onNavigate('announcements')}>
-                Gérer
-              </button>
-            </div>
-            {announcements.length === 0 ? (
-              <EmptyState icon={<IconMegaphone size={24} />} title="Aucune annonce" />
-            ) : (
-              announcements.slice(0, 4).map((item) => (
-                <div className="row" key={item.id}>
-                  <div>
-                    <strong>{item.title}</strong>
-                    <small>{item.body.slice(0, 100)}{item.body.length > 100 ? '…' : ''}</small>
-                    <MetaLine items={[formatDate(item.created_at)]} />
-                  </div>
-                </div>
-              ))
-            )}
-          </section>
+        <div className="overview-kpi-card">
+          <span>Élèves</span>
+          <strong className="tabular-nums">{studentsCount}</strong>
         </div>
-      </div>
-    </>
+        <div className="overview-kpi-card">
+          <span>Professeurs</span>
+          <strong className="tabular-nums">{teachersCount}</strong>
+        </div>
+        <div className="overview-kpi-card">
+          <span>Matières</span>
+          <strong className="tabular-nums">{subjectsCount}</strong>
+        </div>
+      </section>
+    </div>
   );
 }
 
@@ -649,6 +647,26 @@ function GalleryAdmin({ canDelete = false, ownerId = 'admin' }: { canDelete?: bo
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [toTrash, setToTrash] = useState<GalleryItem | null>(null);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const menuWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const onPointer = (event: MouseEvent): void => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(event.target as Node)) {
+        setOpenMenuId(null);
+      }
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setOpenMenuId(null);
+    };
+    document.addEventListener('mousedown', onPointer);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointer);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [openMenuId]);
 
   useEffect(() => {
     if (!imageFile) {
@@ -797,38 +815,63 @@ function GalleryAdmin({ canDelete = false, ownerId = 'admin' }: { canDelete?: bo
       ) : items.length === 0 ? (
         <EmptyState icon={<IconGallery size={24} />} title="Galerie vide" />
       ) : (
-        <div className="panel table-wrap">
-          <table>
-            <thead><tr><th>Aperçu</th><th>Titre</th><th>Source</th><th>Position</th><th>État</th><th className="table-actions-col">Actions</th></tr></thead>
-            <tbody>
-              {items.map((item) => (
-                <tr key={item.id}>
-                  <td>
+        <div className="panel" ref={menuWrapRef} style={{ padding: 0 }}>
+          <div className="table-header">
+            <h2>Images publiées</h2>
+            <span>{items.length}</span>
+          </div>
+          <div className="teacher-raw-list">
+            {items.map((item) => {
+              const menuOpen = openMenuId === item.id;
+              return (
+                <div className="teacher-raw-row" key={item.id}>
+                  <div className="member-cell" style={{ minWidth: 0, flex: 1 }}>
                     {isMediaOrHttpUrl(item.image_url) ? (
                       <GalleryImage className="gallery-thumb" src={item.image_url} alt={item.title || 'Aperçu'} />
                     ) : (
-                      <span className="muted">URL invalide</span>
+                      <span className="muted">—</span>
                     )}
-                  </td>
-                  <td><strong>{item.title || '—'}</strong></td>
-                  <td>
-                    <Badge tone={item.image_url.startsWith('media:') ? 'blue' : 'gray'}>
-                      {item.image_url.startsWith('media:') ? 'Interne' : 'Lien'}
-                    </Badge>
-                  </td>
-                  <td><span className="mono-id">{item.position}</span></td>
-                  <td>{item.active ? <Badge tone="green">Visible</Badge> : <Badge tone="gray">Masquée</Badge>}</td>
-                  <td className="table-actions">
-                    <button className="btn btn-small" type="button" onClick={() => openEdit(item)}>Modifier</button>
-                    <button className="btn btn-small" type="button" onClick={() => toggleActive(item)}>{item.active ? 'Masquer' : 'Afficher'}</button>
-                    {canDelete && (
-                      <button className="btn btn-danger btn-small" type="button" onClick={() => setToTrash(item)}>Corbeille</button>
+                    <div className="teacher-raw-info">
+                      <span className="teacher-raw-name">{item.title || 'Sans titre'}</span>
+                      <MetaLine
+                        items={[
+                          item.image_url.startsWith('media:') ? 'Interne' : 'Lien URL',
+                          `Pos. ${item.position}`,
+                          item.active ? 'Visible' : 'Masquée',
+                        ]}
+                      />
+                    </div>
+                  </div>
+                  <div className="teacher-menu-anchor">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={`Actions pour ${item.title || 'l’image'}`}
+                      aria-expanded={menuOpen}
+                      onClick={() => setOpenMenuId((cur) => (cur === item.id ? null : item.id))}
+                    >
+                      <MoreHorizontal size={18} />
+                    </button>
+                    {menuOpen && (
+                      <div className="action-menu" role="menu">
+                        <button type="button" role="menuitem" onClick={() => { setOpenMenuId(null); openEdit(item); }}>
+                          Modifier
+                        </button>
+                        <button type="button" role="menuitem" onClick={() => { setOpenMenuId(null); toggleActive(item); }}>
+                          {item.active ? 'Masquer' : 'Afficher'}
+                        </button>
+                        {canDelete && (
+                          <button type="button" role="menuitem" className="danger" onClick={() => { setOpenMenuId(null); setToTrash(item); }}>
+                            Corbeille
+                          </button>
+                        )}
+                      </div>
                     )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
       <ConfirmDialog
@@ -916,11 +959,32 @@ function ContactAdmin() {
   const [label, setLabel] = useState('');
   const [value, setValue] = useState('');
   const [position, setPosition] = useState('0');
+  const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<ContactChannel | null>(null);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [channelToTrash, setChannelToTrash] = useState<ContactChannel | null>(null);
   const [requestToDelete, setRequestToDelete] = useState<ContactRequest | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const menuWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const onPointer = (event: MouseEvent): void => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(event.target as Node)) {
+        setOpenMenuId(null);
+      }
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setOpenMenuId(null);
+    };
+    document.addEventListener('mousedown', onPointer);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointer);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [openMenuId]);
 
   const load = async (): Promise<void> => {
     const [ch, rq] = await Promise.all([fetchContactChannels(), fetchContactRequests()]);
@@ -931,6 +995,26 @@ function ContactAdmin() {
   useEffect(() => {
     void load();
   }, []);
+
+  const openNewChannel = (): void => {
+    setEditing(null);
+    setKind('telephone');
+    setLabel('');
+    setValue('');
+    setPosition('0');
+    setError(null);
+    setFormOpen(true);
+  };
+
+  const openEditChannel = (channel: ContactChannel): void => {
+    setEditing(channel);
+    setKind(channel.kind);
+    setLabel(channel.label);
+    setValue(channel.value);
+    setPosition(String(channel.position));
+    setError(null);
+    setFormOpen(true);
+  };
 
   const save = (): void => {
     setBusy(true);
@@ -959,6 +1043,7 @@ function ContactAdmin() {
             created_at: serverTimestamp(),
           });
         }
+        setFormOpen(false);
         setEditing(null);
         setLabel('');
         setValue('');
@@ -993,33 +1078,16 @@ function ContactAdmin() {
 
   return (
     <>
-      <PageHeader title="Contact" />
-      <section className="panel">
-        <h2>{editing ? 'Modifier le canal' : 'Ajouter un canal de contact'}</h2>
-        <div className="form-grid">
-          <Field label="Type">
-            <select value={kind} onChange={(event) => setKind(event.target.value)}>
-              {KINDS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-            </select>
-          </Field>
-          <Field label="Libellé">
-            <input value={label} onChange={(event) => setLabel(event.target.value)} placeholder="Ex. Secrétariat" />
-          </Field>
-          <Field label="Valeur">
-            <input value={value} onChange={(event) => setValue(event.target.value)} placeholder="Ex. +221 33 000 00 00" />
-          </Field>
-          <Field label="Position">
-            <input inputMode="numeric" value={position} onChange={(event) => setPosition(event.target.value)} placeholder="0" />
-          </Field>
-        </div>
-        {error && <div className="form-error">{error}</div>}
-        <div className="table-actions">
-          <button className="btn btn-primary" type="button" disabled={busy} onClick={save}>{busy ? '…' : editing ? 'Enregistrer' : 'Ajouter'}</button>
-          {editing && <button className="btn" type="button" onClick={() => { setEditing(null); setLabel(''); setValue(''); }}>Annuler</button>}
-        </div>
-      </section>
+      <PageHeader
+        title="Contact"
+        action={
+          <button className="btn btn-primary" type="button" onClick={openNewChannel}>
+            <Plus size={15} /> Nouveau canal
+          </button>
+        }
+      />
 
-      <div className="panel table-wrap">
+      <div className="panel" ref={menuWrapRef} style={{ padding: 0 }}>
         <div className="table-header">
           <h2>Canaux publiés</h2>
           <span>{channels?.length ?? 0}</span>
@@ -1027,33 +1095,50 @@ function ContactAdmin() {
         {channels === null ? <p className="muted" style={{ padding: 20 }}>Chargement…</p> : channels.length === 0 ? (
           <EmptyState icon={<IconContactBook size={24} />} title="Aucun canal" />
         ) : (
-          <table>
-            <thead><tr><th>Type</th><th>Libellé</th><th>Valeur</th><th>Ordre</th><th className="table-actions-col">Actions</th></tr></thead>
-            <tbody>
-              {channels.map((channel) => (
-                <tr key={channel.id}>
-                  <td>{KINDS.find((item) => item.value === channel.kind)?.label ?? 'Information'}</td>
-                  <td><strong>{channel.label}</strong></td>
-                  <td>{channel.value}</td>
-                  <td><span className="mono-id">{channel.position}</span></td>
-                  <td className="table-actions">
-                    <button className="btn btn-small" type="button" onClick={() => {
-                      setEditing(channel);
-                      setKind(channel.kind);
-                      setLabel(channel.label);
-                      setValue(channel.value);
-                      setPosition(String(channel.position));
-                    }}>Modifier</button>
-                    <button className="btn btn-danger btn-small" type="button" onClick={() => setChannelToTrash(channel)}>Corbeille</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="teacher-raw-list">
+            {channels.map((channel) => {
+              const menuOpen = openMenuId === `ch_${channel.id}`;
+              return (
+                <div className="teacher-raw-row" key={channel.id}>
+                  <div className="teacher-raw-info">
+                    <span className="teacher-raw-name">{channel.label}</span>
+                    <MetaLine
+                      items={[
+                        KINDS.find((item) => item.value === channel.kind)?.label ?? 'Information',
+                        channel.value,
+                        `Pos. ${channel.position}`,
+                      ]}
+                    />
+                  </div>
+                  <div className="teacher-menu-anchor">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={`Actions pour ${channel.label}`}
+                      aria-expanded={menuOpen}
+                      onClick={() => setOpenMenuId((cur) => (cur === `ch_${channel.id}` ? null : `ch_${channel.id}`))}
+                    >
+                      <MoreHorizontal size={18} />
+                    </button>
+                    {menuOpen && (
+                      <div className="action-menu" role="menu">
+                        <button type="button" role="menuitem" onClick={() => { setOpenMenuId(null); openEditChannel(channel); }}>
+                          Modifier
+                        </button>
+                        <button type="button" role="menuitem" className="danger" onClick={() => { setOpenMenuId(null); setChannelToTrash(channel); }}>
+                          Corbeille
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
 
-      <div className="panel table-wrap">
+      <div className="panel" style={{ padding: 0 }}>
         <div className="table-header">
           <h2>Messages reçus</h2>
           <span>{requestsList?.length ?? 0}</span>
@@ -1061,24 +1146,60 @@ function ContactAdmin() {
         {requestsList === null ? <p className="muted" style={{ padding: 20 }}>Chargement…</p> : requestsList.length === 0 ? (
           <EmptyState icon={<IconInbox size={24} />} title="Aucun message" />
         ) : (
-          <table>
-            <thead><tr><th>Expéditeur</th><th>Coordonnées</th><th>Message</th><th>Reçu le</th><th className="table-actions-col">Actions</th></tr></thead>
-            <tbody>
-              {requestsList.map((request) => (
-                <tr key={request.id}>
-                  <td><strong>{request.name}</strong></td>
-                  <td><small>{request.email}{request.phone ? ` · ${request.phone}` : ''}</small></td>
-                  <td className="message-cell">{request.message}</td>
-                  <td>{formatDateTime(request.created_at)}</td>
-                  <td className="table-actions">
-                    <button className="btn btn-danger btn-small" type="button" onClick={() => setRequestToDelete(request)}>Supprimer</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="teacher-raw-list">
+            {requestsList.map((request) => (
+              <div className="teacher-raw-row" key={request.id}>
+                <div className="teacher-raw-info">
+                  <span className="teacher-raw-name">{request.name}</span>
+                  <MetaLine
+                    items={[
+                      request.email,
+                      ...(request.phone ? [request.phone] : []),
+                      formatDateTime(request.created_at),
+                    ]}
+                  />
+                  <small style={{ color: 'var(--ink-soft)', display: 'block', marginTop: 4 }}>{request.message}</small>
+                </div>
+                <button
+                  className="btn btn-danger btn-small"
+                  type="button"
+                  onClick={() => setRequestToDelete(request)}
+                  aria-label={`Supprimer le message de ${request.name}`}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
         )}
       </div>
+
+      {formOpen && (
+        <Modal title={editing ? 'Modifier le canal' : 'Ajouter un canal'} onClose={() => setFormOpen(false)}>
+          <div className="form-grid">
+            <Field label="Type">
+              <select value={kind} onChange={(event) => setKind(event.target.value)}>
+                {KINDS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+              </select>
+            </Field>
+            <Field label="Libellé">
+              <input value={label} onChange={(event) => setLabel(event.target.value)} placeholder="Ex. Secrétariat" />
+            </Field>
+            <Field label="Valeur">
+              <input value={value} onChange={(event) => setValue(event.target.value)} placeholder="Ex. +221 33 000 00 00" />
+            </Field>
+            <Field label="Position">
+              <input inputMode="numeric" value={position} onChange={(event) => setPosition(event.target.value)} placeholder="0" />
+            </Field>
+          </div>
+          {error && <div className="form-error">{error}</div>}
+          <div className="modal-actions">
+            <button className="btn" type="button" onClick={() => setFormOpen(false)} disabled={busy}>Annuler</button>
+            <button className="btn btn-primary" type="button" disabled={busy} onClick={save}>{busy ? '…' : editing ? 'Enregistrer' : 'Ajouter'}</button>
+          </div>
+        </Modal>
+      )}
+
       <ConfirmDialog
         open={channelToTrash !== null}
         title="Mettre en corbeille ?"
@@ -1166,23 +1287,34 @@ function TrashAdmin() {
       ) : rows.length === 0 ? (
         <EmptyState icon={<IconTrashRestore size={24} />} title="Corbeille vide" />
       ) : (
-        <div className="panel table-wrap">
-          <table>
-            <thead><tr><th>Élément</th><th>Type</th><th>Supprimé le</th><th className="table-actions-col">Actions</th></tr></thead>
-            <tbody>
-              {rows.map((entry) => (
-                <tr key={entry.id}>
-                  <td><strong>{describe(entry)}</strong></td>
-                  <td>{TABLE_LABEL[entry.table_name] ?? entry.table_name}</td>
-                  <td>{formatDateTime(entry.deleted_at)}</td>
-                  <td className="table-actions">
-                    <button className="btn btn-primary btn-small" type="button" disabled={busy} onClick={() => restore(entry)}>Restaurer</button>
-                    <button className="btn btn-danger btn-small" type="button" disabled={busy} onClick={() => setToPurge(entry)}>Purger</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="panel" style={{ padding: 0 }}>
+          <div className="table-header">
+            <h2>Éléments supprimés</h2>
+            <span>{rows.length}</span>
+          </div>
+          <div className="teacher-raw-list">
+            {rows.map((entry) => (
+              <div className="teacher-raw-row" key={entry.id}>
+                <div className="teacher-raw-info">
+                  <span className="teacher-raw-name">{describe(entry)}</span>
+                  <MetaLine
+                    items={[
+                      TABLE_LABEL[entry.table_name] ?? entry.table_name,
+                      formatDateTime(entry.deleted_at),
+                    ]}
+                  />
+                </div>
+                <div className="teacher-row-actions-group">
+                  <button className="btn btn-primary btn-small" type="button" disabled={busy} onClick={() => restore(entry)}>
+                    Restaurer
+                  </button>
+                  <button className="btn btn-danger btn-small" type="button" disabled={busy} onClick={() => setToPurge(entry)} aria-label="Purger">
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
       {error && <div className="form-error">{error}</div>}
@@ -1199,35 +1331,29 @@ function TrashAdmin() {
   );
 }
 
-/* =============== Comptes =============== */
+/* =============== Volet Élève =============== */
 
-function AccountsScreen({
+function StudentsScreen({
   students,
-  teachers,
   classes,
   classNameOf,
   onNew,
-  onAssign,
-  onEditSubject,
   onEditPlacement,
   onRename,
   onChangePassword,
   onUpdated,
 }: {
   students: Profile[];
-  teachers: Profile[];
   classes: ClassInfo[];
   classNameOf: (id: string | null) => string;
   onNew: () => void;
-  onAssign: (teacher: Profile) => void;
-  onEditSubject: (teacher: Profile) => void;
   onEditPlacement: (student: Profile) => void;
   onRename: (profile: Profile) => void;
   onChangePassword: (profile: Profile) => void;
   onUpdated: () => void;
 }) {
   const [queryText, setQueryText] = useState('');
-  const [viewFilter, setViewFilter] = useState<'all' | 'ecole' | 'renforcement' | 'teachers'>('all');
+  const [trackFilter, setTrackFilter] = useState<'all' | 'ecole' | 'renforcement'>('all');
   const [classFilter, setClassFilter] = useState<string>('all');
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [toDelete, setToDelete] = useState<Profile | null>(null);
@@ -1260,23 +1386,14 @@ function AccountsScreen({
     () =>
       students.filter((item) => {
         const itemTrack = item.track === 'renforcement' ? 'renforcement' : 'ecole';
-        if (viewFilter === 'ecole' && itemTrack !== 'ecole') return false;
-        if (viewFilter === 'renforcement' && itemTrack !== 'renforcement') return false;
+        if (trackFilter === 'ecole' && itemTrack !== 'ecole') return false;
+        if (trackFilter === 'renforcement' && itemTrack !== 'renforcement') return false;
         if (classFilter !== 'all' && item.class_id !== classFilter) return false;
         if (!q) return true;
         const idCode = (item.identifiant ?? identifierOf(item.email)).toLowerCase();
         return item.full_name.toLowerCase().includes(q) || idCode.includes(q);
       }),
-    [students, viewFilter, classFilter, q],
-  );
-  const filteredTeachers = useMemo(
-    () =>
-      teachers.filter((item) => {
-        if (!q) return true;
-        const idCode = (item.identifiant ?? identifierOf(item.email)).toLowerCase();
-        return item.full_name.toLowerCase().includes(q) || idCode.includes(q);
-      }),
-    [teachers, q],
+    [students, trackFilter, classFilter, q],
   );
 
   const confirmDelete = async (): Promise<void> => {
@@ -1288,16 +1405,14 @@ function AccountsScreen({
     onUpdated();
   };
 
-  const showStudents = viewFilter !== 'teachers';
-  const showTeachers = viewFilter === 'all' || viewFilter === 'teachers';
-
   return (
     <>
       <PageHeader
-        title="Comptes"
+        title="Élève"
+        subtitle={`${students.length} élève${students.length > 1 ? 's' : ''} · ${courseStudentsCount} cours, ${reinforcementStudentsCount} avancé`}
         action={
           <button className="btn btn-primary" type="button" onClick={onNew}>
-            <Plus size={15} /> Nouveau compte
+            <Plus size={15} /> Nouvel élève
           </button>
         }
       />
@@ -1306,21 +1421,20 @@ function AccountsScreen({
         <SearchBar
           value={queryText}
           onChange={setQueryText}
-          placeholder="Rechercher…"
-          label="Rechercher un compte"
+          placeholder="Rechercher un élève ou identifiant…"
+          label="Rechercher un élève"
         />
         <FilterTabs
-          label="Filtrer les comptes"
-          value={viewFilter}
-          onChange={setViewFilter}
+          label="Filtrer par voie"
+          value={trackFilter}
+          onChange={setTrackFilter}
           options={[
-            { id: 'all', label: 'Tous', count: students.length + teachers.length },
+            { id: 'all', label: 'Tous', count: students.length },
             { id: 'ecole', label: 'En cours', count: courseStudentsCount },
-            { id: 'renforcement', label: 'Renforcement', count: reinforcementStudentsCount },
-            { id: 'teachers', label: 'Professeurs', count: teachers.length },
+            { id: 'renforcement', label: 'Avancé', count: reinforcementStudentsCount },
           ]}
         />
-        {showStudents && classes.length > 0 && (
+        {classes.length > 0 && (
           <select
             className="filter-select"
             aria-label="Filtrer par classe"
@@ -1335,26 +1449,214 @@ function AccountsScreen({
         )}
       </div>
 
-      {showTeachers && (
-        <div className="panel" ref={menuWrapRef} style={{ padding: 0 }}>
-          <div className="table-header">
-            <h2>Professeurs</h2>
-            <span>{filteredTeachers.length}</span>
-          </div>
-          {filteredTeachers.length === 0 ? (
-            <EmptyState icon={<IconAccountId size={24} />} title="Aucun professeur" />
-          ) : (
-            <div className="teacher-raw-list">
-              {filteredTeachers.map((item) => {
-                const menuOpen = openMenuId === item.id;
-                return (
-                  <div className="teacher-raw-row" key={item.id}>
-                    <span className="teacher-raw-name">{item.full_name}</span>
+      <div className="panel" ref={menuWrapRef} style={{ padding: 0 }}>
+        <div className="table-header">
+          <h2>Liste des élèves</h2>
+          <span>{filteredStudents.length}</span>
+        </div>
+        {filteredStudents.length === 0 ? (
+          <EmptyState icon={<IconUsers size={24} />} title="Aucun élève" />
+        ) : (
+          <div className="teacher-raw-list">
+            {filteredStudents.map((item) => {
+              const menuOpen = openMenuId === item.id;
+              return (
+                <div className="teacher-raw-row" key={item.id}>
+                  <div className="member-cell" style={{ minWidth: 0, flex: 1 }}>
+                    <UserAvatar profile={item} size={32} radius={8} />
+                    <div className="teacher-raw-info">
+                      <span className="teacher-raw-name">{item.full_name}</span>
+                      <MetaLine
+                        items={[
+                          item.identifiant ?? identifierOf(item.email),
+                          classNameOf(item.class_id),
+                          item.track === 'renforcement' ? 'Avancé' : 'Cours',
+                        ]}
+                      />
+                    </div>
+                  </div>
+                  <div className="teacher-row-actions-group">
                     <div className="teacher-menu-anchor">
                       <button
                         type="button"
                         className="icon-btn"
                         aria-label={`Actions pour ${item.full_name}`}
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
+                        onClick={() => setOpenMenuId((cur) => (cur === item.id ? null : item.id))}
+                      >
+                        <MoreHorizontal size={18} />
+                      </button>
+                      {menuOpen && (
+                        <div className="action-menu" role="menu">
+                          <button type="button" role="menuitem" onClick={() => { setOpenMenuId(null); onEditPlacement(item); }}>
+                            Classe / Voie
+                          </button>
+                          <button type="button" role="menuitem" onClick={() => { setOpenMenuId(null); onRename(item); }}>
+                            Renommer
+                          </button>
+                          <button type="button" role="menuitem" onClick={() => { setOpenMenuId(null); onChangePassword(item); }}>
+                            Voir mot de passe
+                          </button>
+                          <button type="button" role="menuitem" className="danger" onClick={() => { setOpenMenuId(null); setToDelete(item); }}>
+                            Supprimer
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <ConfirmDialog
+        open={toDelete !== null}
+        title="Supprimer cet élève ?"
+        message={toDelete ? `Le compte de ${toDelete.full_name} (${toDelete.identifiant ?? identifierOf(toDelete.email)}) sera définitivement supprimé.` : ''}
+        confirmLabel="Supprimer"
+        danger
+        busy={deleteBusy}
+        onConfirm={() => void confirmDelete()}
+        onClose={() => setToDelete(null)}
+      />
+    </>
+  );
+}
+
+/* =============== Volet Professeur =============== */
+
+function TeachersScreen({
+  teachers,
+  teacherAssignmentsMap,
+  classNameOf,
+  onNew,
+  onAssign,
+  onEditSubject,
+  onRename,
+  onChangePassword,
+  onUpdated,
+}: {
+  teachers: Profile[];
+  teacherAssignmentsMap: Record<string, TeacherAssignment[]>;
+  classNameOf: (id: string | null) => string;
+  onNew: () => void;
+  onAssign: (teacher: Profile) => void;
+  onEditSubject: (teacher: Profile) => void;
+  onRename: (profile: Profile) => void;
+  onChangePassword: (profile: Profile) => void;
+  onUpdated: () => void;
+}) {
+  const [queryText, setQueryText] = useState('');
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [toDelete, setToDelete] = useState<Profile | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const menuWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const onPointer = (event: MouseEvent): void => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(event.target as Node)) {
+        setOpenMenuId(null);
+      }
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setOpenMenuId(null);
+    };
+    document.addEventListener('mousedown', onPointer);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointer);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [openMenuId]);
+
+  const q = queryText.trim().toLowerCase();
+  const filteredTeachers = useMemo(
+    () =>
+      teachers.filter((item) => {
+        if (!q) return true;
+        const idCode = (item.identifiant ?? identifierOf(item.email)).toLowerCase();
+        return (
+          item.full_name.toLowerCase().includes(q)
+          || idCode.includes(q)
+          || (item.subject ?? '').toLowerCase().includes(q)
+        );
+      }),
+    [teachers, q],
+  );
+
+  const confirmDelete = async (): Promise<void> => {
+    if (!toDelete || deleteBusy) return;
+    setDeleteBusy(true);
+    await deleteSchoolAccount(toDelete.id);
+    setDeleteBusy(false);
+    setToDelete(null);
+    onUpdated();
+  };
+
+  return (
+    <>
+      <PageHeader
+        title="Professeur"
+        subtitle={`${teachers.length} professeur${teachers.length > 1 ? 's' : ''}`}
+        action={
+          <button className="btn btn-primary" type="button" onClick={onNew}>
+            <Plus size={15} /> Nouveau professeur
+          </button>
+        }
+      />
+
+      <div className="toolbar">
+        <SearchBar
+          value={queryText}
+          onChange={setQueryText}
+          placeholder="Rechercher un professeur, identifiant ou matière…"
+          label="Rechercher un professeur"
+        />
+      </div>
+
+      <div className="panel" ref={menuWrapRef} style={{ padding: 0 }}>
+        <div className="table-header">
+          <h2>Liste des professeurs</h2>
+          <span>{filteredTeachers.length}</span>
+        </div>
+        {filteredTeachers.length === 0 ? (
+          <EmptyState icon={<IconAccountId size={24} />} title="Aucun professeur" />
+        ) : (
+          <div className="teacher-raw-list">
+            {filteredTeachers.map((item) => {
+              const menuOpen = openMenuId === item.id;
+              const assigns = teacherAssignmentsMap[item.id] ?? [];
+              const classNames = [...new Set(assigns.map((a) => classNameOf(a.class_id)))];
+              return (
+                <div className="teacher-raw-row" key={item.id}>
+                  <div className="teacher-raw-info">
+                    <span className="teacher-raw-name">{item.full_name}</span>
+                    <MetaLine
+                      items={[
+                        item.identifiant ?? identifierOf(item.email),
+                        item.subject || 'Matière non définie',
+                        classNames.length > 0 ? classNames.join(', ') : 'Aucune classe',
+                      ]}
+                    />
+                  </div>
+                  <div className="teacher-row-actions-group">
+                    <button
+                      type="button"
+                      className="btn btn-small"
+                      onClick={() => onAssign(item)}
+                    >
+                      <ArrowLeftRight size={13} /> Classes
+                    </button>
+                    <div className="teacher-menu-anchor">
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label={`Actions pour ${item.full_name}`}
+                        aria-haspopup="menu"
                         aria-expanded={menuOpen}
                         onClick={() => setOpenMenuId((cur) => (cur === item.id ? null : item.id))}
                       >
@@ -1363,7 +1665,7 @@ function AccountsScreen({
                       {menuOpen && (
                         <div className="action-menu" role="menu">
                           <button type="button" role="menuitem" onClick={() => { setOpenMenuId(null); onAssign(item); }}>
-                            Affilier une classe
+                            Affilier / Changer classes
                           </button>
                           <button type="button" role="menuitem" onClick={() => { setOpenMenuId(null); onEditSubject(item); }}>
                             {item.subject ? `Matière (${item.subject})` : 'Matière'}
@@ -1381,72 +1683,16 @@ function AccountsScreen({
                       )}
                     </div>
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
-
-      {showStudents && (
-        <div className="panel table-wrap">
-          <div className="table-header">
-            <h2>
-              {viewFilter === 'renforcement'
-                ? 'Élèves en renforcement'
-                : viewFilter === 'ecole'
-                  ? 'Élèves en cours'
-                  : 'Élèves'}
-            </h2>
-            <span>{filteredStudents.length}</span>
+                </div>
+              );
+            })}
           </div>
-          {filteredStudents.length === 0 ? (
-            <EmptyState
-              icon={<IconAccountId size={24} />}
-              title={viewFilter === 'renforcement' ? 'Aucun élève en renforcement' : 'Aucun élève'}
-            />
-          ) : (
-            <table>
-              <thead><tr><th>Nom</th><th>Identifiant</th><th>Classe</th><th>Voie</th><th className="table-actions-col">Actions</th></tr></thead>
-              <tbody>
-                {filteredStudents.map((item) => (
-                  <tr key={item.id}>
-                    <td>
-                      <div className="member-cell">
-                        <UserAvatar profile={item} size={28} radius={6} />
-                        <strong>{item.full_name}</strong>
-                      </div>
-                    </td>
-                    <td><span className="mono-id">{item.identifiant ?? identifierOf(item.email)}</span></td>
-                    <td>{classNameOf(item.class_id)}</td>
-                    <td>
-                      {item.track === 'renforcement' ? (
-                        <Badge tone="amber">En renforcement</Badge>
-                      ) : (
-                        <Badge tone="blue">En cours</Badge>
-                      )}
-                    </td>
-                    <td className="table-actions">
-                      <button className="btn btn-small" type="button" onClick={() => onEditPlacement(item)}>
-                        <ArrowLeftRight size={13} /> Classe / Voie
-                      </button>
-                      <button className="btn btn-small" type="button" onClick={() => onRename(item)}><Pencil size={13} /> Nom</button>
-                      <button className="btn btn-small" type="button" onClick={() => onChangePassword(item)}><Eye size={13} /> Voir mot de passe</button>
-                      <button className="btn btn-danger btn-small" type="button" onClick={() => setToDelete(item)} aria-label={`Supprimer ${item.full_name}`}>
-                        <Trash2 size={13} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-      )}
+        )}
+      </div>
 
       <ConfirmDialog
         open={toDelete !== null}
-        title="Supprimer ce compte ?"
+        title="Supprimer ce professeur ?"
         message={toDelete ? `Le compte de ${toDelete.full_name} (${toDelete.identifiant ?? identifierOf(toDelete.email)}) sera définitivement supprimé.` : ''}
         confirmLabel="Supprimer"
         danger
@@ -1464,9 +1710,14 @@ function ClassesScreen({
   classes,
   students,
   teachers,
+  subjects,
+  classSubjectsMap,
   selectedClassId,
   onSelectClass,
   onClassLabelChange,
+  onOpenSubjectsStudio,
+  onClassSubjectsSaved,
+  onAssignTeacher,
   onNewStudentInClass,
   onEditPlacement,
   onRename,
@@ -1477,9 +1728,14 @@ function ClassesScreen({
   classes: ClassInfo[];
   students: Profile[];
   teachers: Profile[];
+  subjects: Subject[];
+  classSubjectsMap: ClassSubjectsMap;
   selectedClassId: string | null;
   onSelectClass: (id: string | null) => void;
   onClassLabelChange?: (label: string | null) => void;
+  onOpenSubjectsStudio: () => void;
+  onClassSubjectsSaved: (classId: string, nextSubjects: string[]) => void;
+  onAssignTeacher: (teacher: Profile) => void;
   onNewStudentInClass: (classId: string, track: Track) => void;
   onEditPlacement: (student: Profile) => void;
   onRename: (profile: Profile) => void;
@@ -1489,11 +1745,18 @@ function ClassesScreen({
 }) {
   const [selectedTrack, setSelectedTrack] = useState<Track | null>(null);
   const [openMenuClassId, setOpenMenuClassId] = useState<string | null>(null);
+  const [a4Modal, setA4Modal] = useState<{ cls: ClassInfo; initialTrack: RosterTrackFilter } | null>(null);
+  const [subjectsModalClass, setSubjectsModalClass] = useState<ClassInfo | null>(null);
+  const [draftSubjects, setDraftSubjects] = useState<Set<string>>(new Set());
+  const [subjSaveBusy, setSubjSaveBusy] = useState(false);
+  const [subjSaveErr, setSubjSaveErr] = useState<string | null>(null);
   const [creatingClass, setCreatingClass] = useState(false);
   const [newClassName, setNewClassName] = useState('');
-  const [newClassLevel, setNewClassLevel] = useState<number>(2);
+  const [createClassPassword, setCreateClassPassword] = useState('');
+  const [showCreateClassPassword, setShowCreateClassPassword] = useState(false);
   const [classError, setClassError] = useState<string | null>(null);
   const [classBusy, setClassBusy] = useState(false);
+  const [rosterMenuId, setRosterMenuId] = useState<string | null>(null);
   const [deleteStep, setDeleteStep] = useState<{ cls: ClassInfo; stage: 'confirm' | 'password' } | null>(null);
   const [adminPassword, setAdminPassword] = useState('');
   const [showAdminPassword, setShowAdminPassword] = useState(false);
@@ -1503,6 +1766,29 @@ function ClassesScreen({
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [teacherMap, setTeacherMap] = useState<Record<string, string[]>>({});
   const menuListRef = useRef<HTMLDivElement | null>(null);
+  const rosterWrapRef = useRef<HTMLDivElement | null>(null);
+
+  const openSubjectsModalForClass = (cls: ClassInfo): void => {
+    setOpenMenuClassId(null);
+    setDraftSubjects(new Set(classSubjectsMap[cls.id] ?? []));
+    setSubjSaveErr(null);
+    setSubjectsModalClass(cls);
+  };
+
+  const handleSaveClassSubjectsModal = async (): Promise<void> => {
+    if (!subjectsModalClass || subjSaveBusy) return;
+    setSubjSaveBusy(true);
+    setSubjSaveErr(null);
+    try {
+      const saved = await saveClassSubjects(subjectsModalClass.id, [...draftSubjects]);
+      onClassSubjectsSaved(subjectsModalClass.id, saved);
+      setSubjectsModalClass(null);
+    } catch {
+      setSubjSaveErr('Impossible d’enregistrer les matières.');
+    } finally {
+      setSubjSaveBusy(false);
+    }
+  };
 
   const activeClass = useMemo(
     () => (selectedClassId ? classes.find((c) => c.id === selectedClassId) ?? null : null),
@@ -1526,14 +1812,20 @@ function ClassesScreen({
   }, [activeClass, selectedTrack, onClassLabelChange]);
 
   useEffect(() => {
-    if (!openMenuClassId) return;
+    if (!openMenuClassId && !rosterMenuId) return;
     const onPointer = (event: MouseEvent): void => {
       if (menuListRef.current && !menuListRef.current.contains(event.target as Node)) {
         setOpenMenuClassId(null);
       }
+      if (rosterWrapRef.current && !rosterWrapRef.current.contains(event.target as Node)) {
+        setRosterMenuId(null);
+      }
     };
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setOpenMenuClassId(null);
+      if (event.key === 'Escape') {
+        setOpenMenuClassId(null);
+        setRosterMenuId(null);
+      }
     };
     document.addEventListener('mousedown', onPointer);
     document.addEventListener('keydown', onKey);
@@ -1541,7 +1833,7 @@ function ClassesScreen({
       document.removeEventListener('mousedown', onPointer);
       document.removeEventListener('keydown', onKey);
     };
-  }, [openMenuClassId]);
+  }, [openMenuClassId, rosterMenuId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1596,12 +1888,24 @@ function ClassesScreen({
       setClassError('Indiquez le nom de la classe.');
       return;
     }
+    if (!createClassPassword) {
+      setClassError('Saisissez votre mot de passe administrateur pour confirmer.');
+      return;
+    }
     setClassBusy(true);
     setClassError(null);
     setDeleteClassSuccess(null);
     try {
-      const created = await createClassInDb(clean, newClassLevel);
+      const check = await verifyAdminPassword(createClassPassword);
+      if (!check.ok) {
+        setClassError(check.error ?? 'Code administrateur incorrect.');
+        setClassBusy(false);
+        return;
+      }
+      const created = await createClassInDb(clean);
       setCreatingClass(false);
+      setCreateClassPassword('');
+      setShowCreateClassPassword(false);
       onClassesChanged();
       onSelectClass(created.id);
     } catch (err) {
@@ -1680,7 +1984,7 @@ function ClassesScreen({
         <>
           <PageHeader
             title="Classes"
-            subtitle="Sélectionnez une classe pour ouvrir les voies Cours et Avancé."
+            subtitle="Sélectionnez une classe pour gérer ses voies, ses matières et sa liste A4."
             action={
               <button
                 className="btn btn-primary"
@@ -1689,6 +1993,8 @@ function ClassesScreen({
                   setClassError(null);
                   setDeleteClassSuccess(null);
                   setNewClassName('');
+                  setCreateClassPassword('');
+                  setShowCreateClassPassword(false);
                   setCreatingClass(true);
                 }}
               >
@@ -1738,7 +2044,7 @@ function ClassesScreen({
                       <span className="settings-menu-body">
                         <strong>{cls.name}</strong>
                         <span>
-                          {levelLabelOf(cls.level)} · {total} {total > 1 ? 'élèves' : 'élève'} ({cCount} cours, {rCount} avancé) · {teachersLabel}
+                          {levelLabelOf(cls.level, cls.name)} · {total} {total > 1 ? 'élèves' : 'élève'} ({cCount} cours, {rCount} avancé) · {teachersLabel}
                         </span>
                       </span>
                       <ChevronRight size={17} className="settings-menu-arrow" aria-hidden="true" />
@@ -1766,6 +2072,23 @@ function ClassesScreen({
                             }}
                           >
                             Ouvrir la classe
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => openSubjectsModalForClass(cls)}
+                          >
+                            Sélectionner les matières
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenMenuClassId(null);
+                              setA4Modal({ cls, initialTrack: 'all' });
+                            }}
+                          >
+                            Tableau A4 des élèves
                           </button>
                           <button
                             type="button"
@@ -1806,11 +2129,29 @@ function ClassesScreen({
 
           <PageHeader
             title={activeClass.name}
-            subtitle={`${levelLabelOf(activeClass.level)} · ${activeStudents.length} ${activeStudents.length > 1 ? 'élèves' : 'élève'} · ${
+            subtitle={`${levelLabelOf(activeClass.level, activeClass.name)} · ${activeStudents.length} ${activeStudents.length > 1 ? 'élèves' : 'élève'} · ${(classSubjectsMap[activeClass.id]?.length ?? 0)} matière${(classSubjectsMap[activeClass.id]?.length ?? 0) > 1 ? 's' : ''} · ${
               (teacherMap[activeClass.id]?.length ?? 0) > 0
                 ? `Prof. : ${teacherMap[activeClass.id].join(', ')}`
                 : 'Aucun professeur attribué'
             }`}
+            action={
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-small"
+                  onClick={() => openSubjectsModalForClass(activeClass)}
+                >
+                  <BookOpen size={14} /> Matières
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-small"
+                  onClick={() => setA4Modal({ cls: activeClass, initialTrack: 'all' })}
+                >
+                  <FileText size={14} /> Tableau A4
+                </button>
+              </div>
+            }
           />
 
           <div className="class-track-panel-grid" role="region" aria-label={`Choix de la voie pour ${activeClass.name}`}>
@@ -1856,6 +2197,44 @@ function ClassesScreen({
               </div>
             </button>
           </div>
+
+          <section className="panel" style={{ marginTop: 14 }}>
+            <div className="panel-head">
+              <div>
+                <h2>Matières</h2>
+                <p className="muted" style={{ fontSize: 13 }}>
+                  {(classSubjectsMap[activeClass.id]?.length ?? 0) > 0
+                    ? classSubjectsMap[activeClass.id].join(' · ')
+                    : 'Aucune matière sélectionnée pour cette classe.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-small"
+                onClick={() => openSubjectsModalForClass(activeClass)}
+              >
+                Sélectionner
+              </button>
+            </div>
+
+            {teachers.length > 0 && (
+              <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--line)' }}>
+                <strong style={{ fontSize: 13 }}>Changer l’affiliation d’un professeur</strong>
+                <div className="program-chip-row" style={{ marginTop: 8 }}>
+                  {teachers.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className="btn btn-small"
+                      onClick={() => onAssignTeacher(t)}
+                    >
+                      <ArrowLeftRight size={13} /> {t.full_name}{t.subject ? ` (${t.subject})` : ''}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
         </>
       ) : (
         <>
@@ -1869,13 +2248,26 @@ function ClassesScreen({
 
           <PageHeader
             title={`${activeClass.name} · ${activeTrackLabel}`}
-            subtitle={`${levelLabelOf(activeClass.level)} · ${trackRoster.length} ${trackRoster.length > 1 ? 'élèves' : 'élève'} · ${
+            subtitle={`${levelLabelOf(activeClass.level, activeClass.name)} · ${trackRoster.length} ${trackRoster.length > 1 ? 'élèves' : 'élève'} · ${
               (teacherMap[activeClass.id]?.length ?? 0) > 0
                 ? `Prof. : ${teacherMap[activeClass.id].join(', ')}`
                 : 'Aucun professeur attribué'
             }`}
             action={
               <div className="table-actions">
+                <button
+                  className="btn btn-small"
+                  type="button"
+                  onClick={() =>
+                    setA4Modal({
+                      cls: activeClass,
+                      initialTrack: selectedTrack === 'renforcement' ? 'renforcement' : 'ecole',
+                    })
+                  }
+                  title={`Ouvrir le tableau A4 (${activeTrackLabel}) de ${activeClass.name}`}
+                >
+                  <FileText size={14} /> Tableau A4
+                </button>
                 <button
                   className="btn btn-small"
                   type="button"
@@ -1897,7 +2289,7 @@ function ClassesScreen({
             }
           />
 
-          <div className="panel table-wrap">
+          <div className="panel" ref={rosterWrapRef} style={{ padding: 0 }}>
             <div className="table-header">
               <h2>Élèves · {activeTrackLabel}</h2>
               <span>{trackRoster.length}</span>
@@ -1905,89 +2297,119 @@ function ClassesScreen({
 
             {trackRoster.length === 0 ? (
               <EmptyState
-                icon={<IconAccountId size={24} />}
+                icon={<IconUsers size={24} />}
                 title={`Aucun élève en ${activeTrackLabel} en ${activeClass.name}`}
               />
             ) : (
-              <table>
-                <thead>
-                  <tr>
-                    <th>Élève</th>
-                    <th>Identifiant</th>
-                    <th>Type</th>
-                    <th className="table-actions-col">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {trackRoster.map((item) => (
-                    <tr key={item.id}>
-                      <td>
-                        <div className="member-cell">
-                          <UserAvatar profile={item} size={28} radius={6} />
-                          <strong>{item.full_name}</strong>
+              <div className="teacher-raw-list">
+                {trackRoster.map((item) => {
+                  const menuOpen = rosterMenuId === item.id;
+                  return (
+                    <div className="teacher-raw-row" key={item.id}>
+                      <div className="member-cell" style={{ minWidth: 0, flex: 1 }}>
+                        <UserAvatar profile={item} size={32} radius={8} />
+                        <div className="teacher-raw-info">
+                          <span className="teacher-raw-name">{item.full_name}</span>
+                          <MetaLine
+                            items={[
+                              item.identifiant ?? identifierOf(item.email),
+                              item.track === 'renforcement' ? 'Avancé' : 'Cours',
+                            ]}
+                          />
                         </div>
-                      </td>
-                      <td>
-                        <span className="mono-id">{item.identifiant ?? identifierOf(item.email)}</span>
-                      </td>
-                      <td>
-                        {item.track === 'renforcement' ? (
-                          <Badge tone="amber">Avancé</Badge>
-                        ) : (
-                          <Badge tone="blue">Cours</Badge>
-                        )}
-                      </td>
-                      <td className="table-actions">
-                        <button className="btn btn-small" type="button" onClick={() => onEditPlacement(item)}>
-                          <ArrowLeftRight size={13} /> Classe / Voie
-                        </button>
-                        <button className="btn btn-small" type="button" onClick={() => onRename(item)}>
-                          <Pencil size={13} /> Nom
-                        </button>
-                        <button className="btn btn-small" type="button" onClick={() => onChangePassword(item)}>
-                          <Eye size={13} /> Voir mot de passe
-                        </button>
+                      </div>
+                      <div className="teacher-menu-anchor">
                         <button
-                          className="btn btn-danger btn-small"
                           type="button"
-                          onClick={() => setStudentToDelete(item)}
-                          aria-label={`Supprimer ${item.full_name}`}
+                          className="icon-btn"
+                          aria-label={`Actions pour ${item.full_name}`}
+                          aria-haspopup="menu"
+                          aria-expanded={menuOpen}
+                          onClick={() => setRosterMenuId((cur) => (cur === item.id ? null : item.id))}
                         >
-                          <Trash2 size={13} />
+                          <MoreHorizontal size={18} />
                         </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                        {menuOpen && (
+                          <div className="action-menu" role="menu">
+                            <button type="button" role="menuitem" onClick={() => { setRosterMenuId(null); onEditPlacement(item); }}>
+                              Classe / Voie
+                            </button>
+                            <button type="button" role="menuitem" onClick={() => { setRosterMenuId(null); onRename(item); }}>
+                              Renommer
+                            </button>
+                            <button type="button" role="menuitem" onClick={() => { setRosterMenuId(null); onChangePassword(item); }}>
+                              Voir mot de passe
+                            </button>
+                            <button type="button" role="menuitem" className="danger" onClick={() => { setRosterMenuId(null); setStudentToDelete(item); }}>
+                              Supprimer
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
         </>
       )}
 
       {creatingClass && (
-        <Modal title="Nouvelle classe" onClose={() => setCreatingClass(false)}>
+        <Modal
+          title="Nouvelle classe"
+          onClose={() => {
+            if (classBusy) return;
+            setCreatingClass(false);
+            setCreateClassPassword('');
+          }}
+        >
           <form onSubmit={handleCreateClass}>
             <Field label="Nom de la classe">
               <input
                 required
                 value={newClassName}
                 onChange={(event) => setNewClassName(event.target.value)}
-                placeholder="Ex. Terminale S3"
+                placeholder="Ex. 6e A, 3e B, Seconde S, Terminale S2"
                 autoFocus
               />
             </Field>
-            <Field label="Niveau">
-              <div className="segment segment-3">
-                <button type="button" className={newClassLevel === 2 ? 'on' : ''} onClick={() => setNewClassLevel(2)}>Seconde</button>
-                <button type="button" className={newClassLevel === 1 ? 'on' : ''} onClick={() => setNewClassLevel(1)}>Première</button>
-                <button type="button" className={newClassLevel === 0 ? 'on' : ''} onClick={() => setNewClassLevel(0)}>Terminale</button>
+            <Field label="Mot de passe administrateur">
+              <div className="password-input-wrap">
+                <input
+                  required
+                  type={showCreateClassPassword ? 'text' : 'password'}
+                  value={createClassPassword}
+                  onChange={(event) => setCreateClassPassword(event.target.value)}
+                  placeholder="••••••••"
+                  autoComplete="current-password"
+                />
+                <button
+                  type="button"
+                  className="password-toggle-btn"
+                  aria-label={showCreateClassPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                  onClick={() => setShowCreateClassPassword((v) => !v)}
+                >
+                  {showCreateClassPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
               </div>
             </Field>
-            {classError && <div className="form-error">{classError}</div>}
+            {classError && <div className="form-error" role="alert">{classError}</div>}
             <div className="modal-actions">
-              <button className="btn" type="button" onClick={() => setCreatingClass(false)} disabled={classBusy}>Annuler</button>
-              <button className="btn btn-primary" type="submit" disabled={classBusy}>{classBusy ? 'Création…' : 'Créer'}</button>
+              <button
+                className="btn"
+                type="button"
+                onClick={() => {
+                  setCreatingClass(false);
+                  setCreateClassPassword('');
+                }}
+                disabled={classBusy}
+              >
+                Annuler
+              </button>
+              <button className="btn btn-primary" type="submit" disabled={classBusy}>
+                {classBusy ? 'Vérification…' : 'Confirmer et créer'}
+              </button>
             </div>
           </form>
         </Modal>
@@ -2072,6 +2494,477 @@ function ClassesScreen({
         onConfirm={() => void handleDeleteStudent()}
         onClose={() => setStudentToDelete(null)}
       />
+
+      {subjectsModalClass && (
+        <Modal
+          title={`Matières · ${subjectsModalClass.name}`}
+          onClose={() => {
+            if (!subjSaveBusy) setSubjectsModalClass(null);
+          }}
+        >
+          {subjects.length === 0 ? (
+            <div>
+              <EmptyState
+                icon={<IconBookStack size={22} />}
+                title="Aucune matière créée"
+                hint="Ajoutez d’abord vos matières depuis l’onglet Matières."
+              />
+              <div style={{ display: 'flex', justifyContent: 'center', marginTop: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-small"
+                  onClick={() => {
+                    setSubjectsModalClass(null);
+                    onOpenSubjectsStudio();
+                  }}
+                >
+                  Ouvrir Matières
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="subjects-modal-head">
+                <span className="muted" style={{ fontSize: 13 }}>
+                  {draftSubjects.size} sélectionnée{draftSubjects.size > 1 ? 's' : ''}
+                </span>
+                <div className="subjects-modal-links">
+                  <button
+                    type="button"
+                    className="link"
+                    disabled={subjSaveBusy}
+                    onClick={() => setDraftSubjects(new Set(subjects.map((s) => s.name)))}
+                  >
+                    Tout cocher
+                  </button>
+                  {draftSubjects.size > 0 && (
+                    <button
+                      type="button"
+                      className="link"
+                      disabled={subjSaveBusy}
+                      onClick={() => setDraftSubjects(new Set())}
+                    >
+                      Aucune
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="course-class-grid" style={{ marginTop: 10 }}>
+                {subjects.map((subj) => {
+                  const selected = draftSubjects.has(subj.name);
+                  return (
+                    <button
+                      key={subj.id}
+                      type="button"
+                      disabled={subjSaveBusy}
+                      className={selected ? 'course-class-tile is-selected' : 'course-class-tile'}
+                      onClick={() =>
+                        setDraftSubjects((cur) => {
+                          const next = new Set(cur);
+                          if (next.has(subj.name)) next.delete(subj.name);
+                          else next.add(subj.name);
+                          return next;
+                        })
+                      }
+                    >
+                      <span className="course-class-check" aria-hidden="true">
+                        {selected && <Check size={12} />}
+                      </span>
+                      <span>{subj.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          {subjSaveErr && <div className="form-error" style={{ marginTop: 10 }}>{subjSaveErr}</div>}
+
+          <div className="modal-actions">
+            <button
+              className="btn"
+              type="button"
+              disabled={subjSaveBusy}
+              onClick={() => setSubjectsModalClass(null)}
+            >
+              Fermer
+            </button>
+            {subjects.length > 0 && (
+              <button
+                className="btn btn-primary"
+                type="button"
+                disabled={subjSaveBusy}
+                onClick={() => void handleSaveClassSubjectsModal()}
+              >
+                {subjSaveBusy ? 'Enregistrement…' : 'Enregistrer'}
+              </button>
+            )}
+          </div>
+        </Modal>
+      )}
+
+      {a4Modal && (
+        <ClassRosterA4Modal
+          cls={a4Modal.cls}
+          students={students}
+          initialTrack={a4Modal.initialTrack}
+          onClose={() => setA4Modal(null)}
+        />
+      )}
+    </>
+  );
+}
+
+/* =============== Matières =============== */
+
+function SubjectsStudioScreen({
+  subjects,
+  classes,
+  classSubjectsMap,
+  onSubjectAdded,
+  onUpdated,
+}: {
+  subjects: Subject[];
+  classes: ClassInfo[];
+  classSubjectsMap: ClassSubjectsMap;
+  onSubjectAdded: (subject: Subject) => void;
+  onUpdated: () => void;
+}) {
+  const [modalStep, setModalStep] = useState<'closed' | 'name' | 'password'>('closed');
+  const [name, setName] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [toDelete, setToDelete] = useState<Subject | null>(null);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [showDeletePassword, setShowDeletePassword] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const menuWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const onPointer = (event: MouseEvent): void => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(event.target as Node)) {
+        setOpenMenuId(null);
+      }
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setOpenMenuId(null);
+    };
+    document.addEventListener('mousedown', onPointer);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointer);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [openMenuId]);
+
+  const openAddModal = (): void => {
+    setName('');
+    setAdminPassword('');
+    setShowAdminPassword(false);
+    setError(null);
+    setModalStep('name');
+  };
+
+  const closeAddModal = (): void => {
+    if (busy) return;
+    setModalStep('closed');
+    setName('');
+    setAdminPassword('');
+    setShowAdminPassword(false);
+    setError(null);
+  };
+
+  const handleNameNext = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    const clean = name.trim().replace(/\s+/g, ' ');
+    if (clean.length < 2) {
+      setError('Indiquez le nom de la matière (2 caractères min).');
+      return;
+    }
+    if (subjects.some((s) => s.name.trim().toLowerCase() === clean.toLowerCase())) {
+      setError(`La matière « ${clean} » existe déjà.`);
+      return;
+    }
+    setError(null);
+    setAdminPassword('');
+    setShowAdminPassword(false);
+    setModalStep('password');
+  };
+
+  const handleConfirmAdd = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault();
+    const clean = name.trim().replace(/\s+/g, ' ');
+    if (!adminPassword) {
+      setError('Saisissez votre mot de passe administrateur.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const check = await verifyAdminPassword(adminPassword);
+      if (!check.ok) {
+        setError(check.error ?? 'Mot de passe administrateur incorrect.');
+        return;
+      }
+      const created = await createSubjectInDb(clean);
+      onSubjectAdded(created);
+      setModalStep('closed');
+      setName('');
+      setAdminPassword('');
+      setShowAdminPassword(false);
+      onUpdated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Impossible d’ajouter la matière.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const closeDeleteModal = (): void => {
+    if (deleteBusy) return;
+    setToDelete(null);
+    setDeletePassword('');
+    setShowDeletePassword(false);
+    setDeleteError(null);
+  };
+
+  const confirmDelete = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault();
+    if (!toDelete || deleteBusy) return;
+    if (!deletePassword) {
+      setDeleteError('Saisissez votre mot de passe administrateur.');
+      return;
+    }
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      const check = await verifyAdminPassword(deletePassword);
+      if (!check.ok) {
+        setDeleteError(check.error ?? 'Mot de passe administrateur incorrect.');
+        return;
+      }
+      await deleteSubjectInDb(toDelete.id, toDelete.name);
+      setToDelete(null);
+      setDeletePassword('');
+      setShowDeletePassword(false);
+      setDeleteError(null);
+      onUpdated();
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Impossible de supprimer cette matière.');
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <PageHeader
+        title="Matières"
+        action={
+          <button className="btn btn-primary" type="button" onClick={openAddModal}>
+            <Plus size={15} /> Ajouter
+          </button>
+        }
+      />
+
+      <div className="panel" ref={menuWrapRef} style={{ padding: 0 }}>
+        <div className="table-header">
+          <h2>Liste des matières</h2>
+          <span>{subjects.length}</span>
+        </div>
+
+        {subjects.length === 0 ? (
+          <EmptyState
+            icon={<IconBookStack size={24} />}
+            title="Aucune matière"
+            hint="Cliquez sur Ajouter pour enregistrer votre première matière."
+          />
+        ) : (
+          <div className="teacher-raw-list">
+            {subjects.map((subj) => {
+              const linkedCount = classes.filter((cls) => (classSubjectsMap[cls.id] ?? []).includes(subj.name)).length;
+              const menuOpen = openMenuId === subj.id;
+              return (
+                <div className="teacher-raw-row" key={subj.id}>
+                  <div className="teacher-raw-info">
+                    <span className="teacher-raw-name">{subj.name}</span>
+                    {linkedCount > 0 && (
+                      <MetaLine
+                        items={[`${linkedCount} classe${linkedCount > 1 ? 's' : ''}`]}
+                      />
+                    )}
+                  </div>
+                  <div className="teacher-menu-anchor">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={`Actions pour ${subj.name}`}
+                      aria-haspopup="menu"
+                      aria-expanded={menuOpen}
+                      onClick={() => setOpenMenuId((cur) => (cur === subj.id ? null : subj.id))}
+                    >
+                      <MoreHorizontal size={18} />
+                    </button>
+                    {menuOpen && (
+                      <div className="action-menu" role="menu">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="danger"
+                          onClick={() => {
+                            setOpenMenuId(null);
+                            setDeletePassword('');
+                            setShowDeletePassword(false);
+                            setDeleteError(null);
+                            setToDelete(subj);
+                          }}
+                        >
+                          Supprimer
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {modalStep === 'name' && (
+        <Modal title="Ajouter une matière" onClose={closeAddModal}>
+          <form onSubmit={handleNameNext}>
+            <Field label="Nom de la matière">
+              <input
+                required
+                autoFocus
+                value={name}
+                onChange={(event) => {
+                  setName(event.target.value);
+                  setError(null);
+                }}
+                placeholder="Ex. Mathématiques"
+              />
+            </Field>
+            {error && <div className="form-error" role="alert">{error}</div>}
+            <div className="modal-actions">
+              <button className="btn" type="button" onClick={closeAddModal}>
+                Annuler
+              </button>
+              <button className="btn btn-primary" type="submit" disabled={name.trim().length < 2}>
+                Ajouter
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {modalStep === 'password' && (
+        <Modal title="Confirmer l’ajout" onClose={closeAddModal}>
+          <form onSubmit={handleConfirmAdd}>
+            <p className="muted" style={{ fontSize: 13, marginBottom: 14 }}>
+              Confirmez l’ajout de <strong>{name.trim().replace(/\s+/g, ' ')}</strong> avec votre mot de passe administrateur.
+            </p>
+            <Field label="Mot de passe administrateur">
+              <div className="password-input-wrap">
+                <input
+                  required
+                  autoFocus
+                  type={showAdminPassword ? 'text' : 'password'}
+                  value={adminPassword}
+                  disabled={busy}
+                  onChange={(event) => {
+                    setAdminPassword(event.target.value);
+                    setError(null);
+                  }}
+                  placeholder="••••••••"
+                  autoComplete="current-password"
+                />
+                <button
+                  type="button"
+                  className="password-toggle-btn"
+                  aria-label={showAdminPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                  onClick={() => setShowAdminPassword((v) => !v)}
+                >
+                  {showAdminPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
+            </Field>
+            {error && <div className="form-error" role="alert">{error}</div>}
+            <div className="modal-actions">
+              <button
+                className="btn"
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setError(null);
+                  setAdminPassword('');
+                  setModalStep('name');
+                }}
+              >
+                Retour
+              </button>
+              <button className="btn btn-primary" type="submit" disabled={busy || !adminPassword}>
+                {busy ? 'Vérification…' : 'Confirmer'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {toDelete && (
+        <Modal title="Confirmer la suppression" onClose={closeDeleteModal}>
+          <form onSubmit={(event) => void confirmDelete(event)}>
+            <div className="class-delete-intro">
+              <span className="class-delete-intro-icon" aria-hidden="true">
+                <Lock size={16} />
+              </span>
+              <p>
+                Confirmez la suppression de <strong>{toDelete.name}</strong> avec votre mot de passe administrateur. Elle sera retirée de toutes les classes.
+              </p>
+            </div>
+            <Field label="Mot de passe administrateur">
+              <div className="password-input-wrap">
+                <input
+                  required
+                  autoFocus
+                  type={showDeletePassword ? 'text' : 'password'}
+                  value={deletePassword}
+                  disabled={deleteBusy}
+                  onChange={(event) => {
+                    setDeletePassword(event.target.value);
+                    setDeleteError(null);
+                  }}
+                  placeholder="••••••••"
+                  autoComplete="current-password"
+                />
+                <button
+                  type="button"
+                  className="password-toggle-btn"
+                  aria-label={showDeletePassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                  onClick={() => setShowDeletePassword((v) => !v)}
+                >
+                  {showDeletePassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
+            </Field>
+            {deleteError && <div className="form-error" role="alert">{deleteError}</div>}
+            <div className="modal-actions">
+              <button className="btn" type="button" disabled={deleteBusy} onClick={closeDeleteModal}>
+                Annuler
+              </button>
+              <button className="btn btn-danger" type="submit" disabled={deleteBusy || !deletePassword}>
+                {deleteBusy ? 'Vérification…' : 'Supprimer'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </>
   );
 }
@@ -2129,28 +3022,35 @@ function RequestsScreen({ requests, nextStudentSeq, classNameOf, onApproved, onR
       {requests.length === 0 ? (
         <EmptyState icon={<IconInbox size={24} />} title="Aucune demande" />
       ) : (
-        <div className="panel table-wrap">
-          <table>
-            <thead><tr><th>Nom proposé</th><th>Classe</th><th>Voie</th><th>Demande du</th><th className="table-actions-col">Actions</th></tr></thead>
-            <tbody>
-              {requests.map((item) => (
-                <tr key={item.id}>
-                  <td><strong>{item.full_name}</strong></td>
-                  <td>{classNameOf(item.class_id)}</td>
-                  <td>{item.track === 'renforcement' ? <Badge tone="amber">Renforcement</Badge> : <Badge tone="blue">École</Badge>}</td>
-                  <td>{formatDate(item.created_at)}</td>
-                  <td className="table-actions">
-                    <button className="btn btn-primary btn-small" type="button" disabled={busy} onClick={() => setConfirming({ mode: 'approve', request: item })}>
-                      Accepter
-                    </button>
-                    <button className="btn btn-danger btn-small" type="button" disabled={busy} onClick={() => setConfirming({ mode: 'reject', request: item })}>
-                      Refuser
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="panel" style={{ padding: 0 }}>
+          <div className="table-header">
+            <h2>Demandes d’inscription</h2>
+            <span>{requests.length}</span>
+          </div>
+          <div className="teacher-raw-list">
+            {requests.map((item) => (
+              <div className="teacher-raw-row" key={item.id}>
+                <div className="teacher-raw-info">
+                  <span className="teacher-raw-name">{item.full_name}</span>
+                  <MetaLine
+                    items={[
+                      classNameOf(item.class_id),
+                      item.track === 'renforcement' ? 'Avancé' : 'Cours',
+                      formatDate(item.created_at),
+                    ]}
+                  />
+                </div>
+                <div className="teacher-row-actions-group">
+                  <button className="btn btn-primary btn-small" type="button" disabled={busy} onClick={() => setConfirming({ mode: 'approve', request: item })}>
+                    Accepter
+                  </button>
+                  <button className="btn btn-danger btn-small" type="button" disabled={busy} onClick={() => setConfirming({ mode: 'reject', request: item })}>
+                    Refuser
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
       {error && <div className="form-error">{error}</div>}
@@ -2211,7 +3111,7 @@ function ClassGridPicker({
       {groups.map(([level, list]) => (
         <div className="class-level-group" key={level}>
           <div className="class-level-heading">
-            <span>{levelLabelOf(level)}</span>
+            <span>{levelLabelOf(level, list[0]?.name ?? '')}</span>
             <span>{list.length} classe{list.length > 1 ? 's' : ''}</span>
           </div>
           <div className="class-picker-grid">
@@ -2302,6 +3202,8 @@ function SubjectPicker({
 }) {
   const [adding, setAdding] = useState(subjects.length === 0);
   const [draft, setDraft] = useState('');
+  const [adminPwd, setAdminPwd] = useState('');
+  const [showPwd, setShowPwd] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -2311,13 +3213,24 @@ function SubjectPicker({
       setError('Nom trop court.');
       return;
     }
+    if (!adminPwd) {
+      setError('Saisissez votre mot de passe administrateur.');
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
+      const check = await verifyAdminPassword(adminPwd);
+      if (!check.ok) {
+        setError(check.error ?? 'Mot de passe administrateur incorrect.');
+        return;
+      }
       const saved = await createSubjectInDb(clean);
       onSubjectAdded(saved);
       onChange(saved.name);
       setDraft('');
+      setAdminPwd('');
+      setShowPwd(false);
       setAdding(false);
     } catch {
       setError('Enregistrement impossible.');
@@ -2350,6 +3263,7 @@ function SubjectPicker({
           className="subject-tile subject-add-tile"
           onClick={() => {
             setError(null);
+            setAdminPwd('');
             setAdding((cur) => !cur);
           }}
         >
@@ -2359,28 +3273,51 @@ function SubjectPicker({
       </div>
 
       {adding && (
-        <div className="subject-inline-create">
-          <input
-            value={draft}
-            disabled={busy}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                void create();
-              }
-            }}
-            placeholder="Ex. Mathématiques, Physique-Chimie…"
-            aria-label="Nouvelle matière"
-          />
-          <button
-            type="button"
-            className="btn btn-primary btn-small"
-            disabled={busy || draft.trim().length < 2}
-            onClick={() => void create()}
-          >
-            {busy ? '…' : 'Ajouter'}
-          </button>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
+          <div className="subject-inline-create" style={{ marginTop: 0 }}>
+            <input
+              value={draft}
+              disabled={busy}
+              onChange={(event) => setDraft(event.target.value)}
+              placeholder="Ex. Mathématiques, Physique-Chimie…"
+              aria-label="Nouvelle matière"
+            />
+          </div>
+          <div className="subject-inline-create" style={{ marginTop: 0 }}>
+            <div className="password-input-wrap" style={{ flex: '1 1 180px' }}>
+              <input
+                type={showPwd ? 'text' : 'password'}
+                value={adminPwd}
+                disabled={busy}
+                onChange={(event) => setAdminPwd(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    void create();
+                  }
+                }}
+                placeholder="Mot de passe administrateur"
+                aria-label="Mot de passe administrateur"
+                autoComplete="current-password"
+              />
+              <button
+                type="button"
+                className="password-toggle-btn"
+                aria-label={showPwd ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                onClick={() => setShowPwd((v) => !v)}
+              >
+                {showPwd ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary btn-small"
+              disabled={busy || draft.trim().length < 2 || !adminPwd}
+              onClick={() => void create()}
+            >
+              {busy ? '…' : 'Confirmer'}
+            </button>
+          </div>
         </div>
       )}
       {error && <div className="form-error">{error}</div>}
@@ -2396,6 +3333,7 @@ function AccountForm({
   nextStudentSeq,
   nextTeacherSeq,
   open,
+  defaultRole,
   defaultClassId,
   defaultTrack,
   onClose,
@@ -2408,6 +3346,7 @@ function AccountForm({
   nextStudentSeq: number;
   nextTeacherSeq: number;
   open: boolean;
+  defaultRole?: 'student' | 'teacher';
   defaultClassId?: string;
   defaultTrack?: Track;
   onClose: () => void;
@@ -2418,7 +3357,7 @@ function AccountForm({
   const [lastName, setLastName] = useState('');
   const [fullName, setFullName] = useState('');
   const [initialPassword, setInitialPassword] = useState(() => generateUniquePassword());
-  const [role, setRole] = useState<'student' | 'teacher'>('student');
+  const [role, setRole] = useState<'student' | 'teacher'>(defaultRole ?? 'student');
   const [track, setTrack] = useState<Track>('ecole');
   const [classId, setClassId] = useState('');
   const [subject, setSubject] = useState('');
@@ -2427,18 +3366,18 @@ function AccountForm({
 
   useEffect(() => {
     if (open) {
-      setStep(1);
+      setStep(defaultRole ? 2 : 1);
       setFirstName('');
       setLastName('');
       setFullName('');
       setInitialPassword(generateUniquePassword());
-      setRole('student');
+      setRole(defaultRole ?? 'student');
       setTrack(defaultTrack ?? 'ecole');
       setClassId(defaultClassId ?? '');
       setSubject('');
       setError(null);
     }
-  }, [open, defaultClassId, defaultTrack]);
+  }, [open, defaultRole, defaultClassId, defaultTrack]);
 
   if (!open) return null;
 
@@ -2943,6 +3882,7 @@ function AdminAnnouncements({ announcements, authorId, onCreated, onDelete }: {
   onCreated: (item: Announcement) => void;
   onDelete: (id: string) => Promise<void>;
 }) {
+  const [creating, setCreating] = useState(false);
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [toDelete, setToDelete] = useState<Announcement | null>(null);
@@ -2952,6 +3892,7 @@ function AdminAnnouncements({ announcements, authorId, onCreated, onDelete }: {
   const submit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
     setBusy(true);
+    setError(null);
     try {
       const docRef = await addDoc(collection(db, 'announcements'), {
         author_id: authorId,
@@ -2968,6 +3909,7 @@ function AdminAnnouncements({ announcements, authorId, onCreated, onDelete }: {
       });
       setTitle('');
       setBody('');
+      setCreating(false);
     } catch {
       setError('L’annonce n’a pas pu être publiée.');
     } finally {
@@ -2977,16 +3919,23 @@ function AdminAnnouncements({ announcements, authorId, onCreated, onDelete }: {
 
   return (
     <>
-      <PageHeader title="Annonces" />
-      <section className="panel">
-        <h2>Nouvelle annonce</h2>
-        <form onSubmit={submit}>
-          <Field label="Titre"><input required value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Objet de l’annonce…" /></Field>
-          <Field label="Message"><textarea required rows={4} value={body} onChange={(event) => setBody(event.target.value)} placeholder="Contenu de l’annonce…" /></Field>
-          {error && <div className="form-error">{error}</div>}
-          <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? 'Publication…' : 'Publier'}</button>
-        </form>
-      </section>
+      <PageHeader
+        title="Annonces"
+        action={
+          <button
+            className="btn btn-primary"
+            type="button"
+            onClick={() => {
+              setTitle('');
+              setBody('');
+              setError(null);
+              setCreating(true);
+            }}
+          >
+            <Plus size={15} /> Nouvelle annonce
+          </button>
+        }
+      />
       {announcements.length === 0 ? (
         <EmptyState icon={<IconMegaphone size={24} />} title="Aucune annonce" />
       ) : (
@@ -3005,6 +3954,23 @@ function AdminAnnouncements({ announcements, authorId, onCreated, onDelete }: {
             </article>
           ))}
         </div>
+      )}
+      {creating && (
+        <Modal title="Nouvelle annonce" onClose={() => { if (!busy) setCreating(false); }}>
+          <form onSubmit={submit}>
+            <Field label="Titre">
+              <input required autoFocus value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Objet de l’annonce…" />
+            </Field>
+            <Field label="Message">
+              <textarea required rows={4} value={body} onChange={(event) => setBody(event.target.value)} placeholder="Contenu de l’annonce…" />
+            </Field>
+            {error && <div className="form-error">{error}</div>}
+            <div className="modal-actions">
+              <button className="btn" type="button" disabled={busy} onClick={() => setCreating(false)}>Annuler</button>
+              <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? 'Publication…' : 'Publier'}</button>
+            </div>
+          </form>
+        </Modal>
       )}
       <ConfirmDialog
         open={toDelete !== null}

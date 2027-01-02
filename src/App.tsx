@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
 import { Link, BrowserRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
-import { signOut, subscribeSession } from '@/lib/auth';
+import { subscribeSession } from '@/lib/sessionState';
 import type { Profile } from '@/types';
 
 const LoginPage = lazy(() => import('@/LoginPage'));
@@ -76,6 +76,7 @@ export default function App() {
 function RetiredRoleScreen() {
   const navigate = useNavigate();
   const leave = async (): Promise<void> => {
+    const { signOut } = await import('@/lib/auth');
     await signOut();
     navigate('/');
   };

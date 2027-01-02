@@ -2,14 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { ChevronRight } from 'lucide-react';
 import { Logo } from '@/components/BrandLogo';
 import UserAvatar from '@/components/UserAvatar';
-import { IconBell, IconMenuDock, IconSliders } from '@/icons';
-import { getMobileDockLabel, selectMobileDockEntries, selectMobileOverflowEntries } from '@/lib/mobileNav';
+import { IconBell, IconMenuDock } from '@/icons';
 import { SettingsProvider } from '@/lib/settings';
 import { displayIdentifier, type Profile } from '@/types';
 
-export type NavEntry = { id: string; label: string; icon: ReactNode };
+export type NavEntry = { id: string; label: string; icon: ReactNode; hiddenInMenu?: boolean };
 
-const DASH_HOLD_MS = 650;
 const SHEET_CLOSE_MS = 180;
 
 export default function AppShell({
@@ -19,6 +17,7 @@ export default function AppShell({
   subPage = null,
   onNavigate,
   fullBleed = false,
+  floatingBar = null,
   children,
 }: {
   profile: Profile;
@@ -27,28 +26,16 @@ export default function AppShell({
   subPage?: string | null;
   onNavigate: (id: string) => void;
   fullBleed?: boolean;
+  floatingBar?: ReactNode;
   children: ReactNode;
 }) {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [sheetClosing, setSheetClosing] = useState(false);
-  const [holdingDash, setHoldingDash] = useState(false);
 
-  const holdTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
-  const dragStartYRef = useRef<number | null>(null);
-  const suppressClickRef = useRef(false);
-
-  const clearDashHold = useCallback(() => {
-    if (holdTimerRef.current !== null) {
-      window.clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
-    }
-    dragStartYRef.current = null;
-    setHoldingDash(false);
-  }, []);
+  const mainRef = useRef<HTMLElement | null>(null);
 
   const closeSheet = useCallback(() => {
-    clearDashHold();
     if (!sheetOpen || sheetClosing) return;
     setSheetClosing(true);
     closeTimerRef.current = window.setTimeout(() => {
@@ -56,7 +43,7 @@ export default function AppShell({
       setSheetOpen(false);
       setSheetClosing(false);
     }, SHEET_CLOSE_MS);
-  }, [clearDashHold, sheetClosing, sheetOpen]);
+  }, [sheetClosing, sheetOpen]);
 
   const openSheet = useCallback(() => {
     if (closeTimerRef.current !== null) {
@@ -70,12 +57,11 @@ export default function AppShell({
   useEffect(() => {
     setSheetOpen(false);
     setSheetClosing(false);
-    clearDashHold();
-  }, [active, clearDashHold]);
+    mainRef.current?.scrollTo({ top: 0 });
+  }, [active, subPage]);
 
   useEffect(() => {
     return () => {
-      if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
       if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
     };
   }, []);
@@ -89,8 +75,11 @@ export default function AppShell({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [closeSheet, sheetOpen]);
 
-  const dockEntries = useMemo(() => selectMobileDockEntries(nav, 4), [nav]);
-  const sheetEntries = useMemo<NavEntry[]>(() => selectMobileOverflowEntries(nav, 4), [nav]);
+  const menuEntries = useMemo(
+    () => nav.filter((entry) => !entry.hiddenInMenu),
+    [nav],
+  );
+  const sheetEntries = menuEntries;
   const announcementsEntry = useMemo(
     () => nav.find((entry) => entry.id === 'announcements') ?? null,
     [nav],
@@ -100,7 +89,6 @@ export default function AppShell({
     onNavigate(id);
     setSheetOpen(false);
     setSheetClosing(false);
-    clearDashHold();
   };
 
   const roleLabel = (role: Profile['role']): string =>
@@ -111,40 +99,6 @@ export default function AppShell({
       ? 'Paramètres'
       : (nav.find((entry) => entry.id === active)?.label ?? 'Vue générale');
   const canReturnToRoot = active !== 'overview' || Boolean(subPage);
-  const isOverflowActive = sheetEntries.some((entry) => entry.id === active);
-
-  const handleDashPointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
-    clearDashHold();
-    suppressClickRef.current = false;
-    dragStartYRef.current = event.clientY;
-    try {
-      event.currentTarget.setPointerCapture(event.pointerId);
-    } catch {
-      /* ignore */
-    }
-    setHoldingDash(true);
-    holdTimerRef.current = window.setTimeout(() => {
-      holdTimerRef.current = null;
-      suppressClickRef.current = true;
-      closeSheet();
-    }, DASH_HOLD_MS);
-  };
-
-  const handleDashPointerMove = (event: React.PointerEvent<HTMLButtonElement>) => {
-    if (dragStartYRef.current === null) return;
-    if (event.clientY - dragStartYRef.current >= 22) {
-      suppressClickRef.current = true;
-      closeSheet();
-    }
-  };
-
-  const handleDashClick = () => {
-    if (suppressClickRef.current) {
-      suppressClickRef.current = false;
-      return;
-    }
-    closeSheet();
-  };
 
   return (
     <SettingsProvider profileId={profile.id}>
@@ -159,7 +113,7 @@ export default function AppShell({
           </div>
 
           <nav className="sidebar-nav" aria-label="Navigation de l’espace">
-            {nav.map((entry) => (
+            {menuEntries.map((entry) => (
               <button
                 key={entry.id}
                 type="button"
@@ -173,20 +127,6 @@ export default function AppShell({
               </button>
             ))}
           </nav>
-
-          <div className="sidebar-footer">
-            <button
-              type="button"
-              className={active === 'settings' ? 'sidebar-settings-btn active' : 'sidebar-settings-btn'}
-              onClick={() => goTo('settings')}
-              title="Paramètres"
-              aria-label="Paramètres"
-            >
-              <UserAvatar profile={profile} size={30} radius={6} className="sidebar-user-logo" />
-              <span className="sidebar-settings-label">Paramètres</span>
-              <IconSliders size={15} className="sidebar-settings-icon" aria-hidden="true" />
-            </button>
-          </div>
         </aside>
 
         <div className="shell-main">
@@ -265,7 +205,7 @@ export default function AppShell({
             </div>
           </header>
 
-          <main className={fullBleed ? 'content content-full' : 'content'}>{children}</main>
+          <main ref={mainRef} className={fullBleed ? 'content content-full' : 'content'}>{children}</main>
 
           {sheetOpen && (
             <>
@@ -274,26 +214,13 @@ export default function AppShell({
                 role="presentation"
                 onClick={closeSheet}
               />
-              <section
+              <aside
                 className={sheetClosing ? 'mobile-sheet is-closing' : 'mobile-sheet'}
                 role="dialog"
                 aria-modal="true"
-                aria-label="Menu supplémentaire"
+                aria-label="Menu de navigation"
               >
-                <button
-                  type="button"
-                  className={holdingDash ? 'mobile-sheet-handle is-holding' : 'mobile-sheet-handle'}
-                  aria-label="Baisser le volet"
-                  onPointerDown={handleDashPointerDown}
-                  onPointerMove={handleDashPointerMove}
-                  onPointerUp={clearDashHold}
-                  onPointerCancel={clearDashHold}
-                  onClick={handleDashClick}
-                >
-                  <span className="mobile-sheet-dash" aria-hidden="true" />
-                </button>
-
-                <nav className="mobile-sheet-grid" aria-label="Autres rubriques">
+                <nav className="mobile-sheet-grid" aria-label="Navigation mobile">
                   {sheetEntries.map((entry) => {
                     const isCurrent = active === entry.id;
                     return (
@@ -310,40 +237,23 @@ export default function AppShell({
                     );
                   })}
                 </nav>
-              </section>
+              </aside>
             </>
           )}
 
-          <nav className="mobile-dock" aria-label="Navigation rapide mobile">
-            {dockEntries.map((entry) => {
-              const isCurrent = active === entry.id && !sheetOpen;
-              return (
-                <button
-                  key={entry.id}
-                  type="button"
-                  className={isCurrent ? 'mobile-dock-btn is-active' : 'mobile-dock-btn'}
-                  aria-current={active === entry.id ? 'page' : undefined}
-                  aria-label={entry.label}
-                  onClick={() => goTo(entry.id)}
-                >
-                  <span className="mobile-dock-icon" aria-hidden="true">{entry.icon}</span>
-                  <span className="mobile-dock-label">{getMobileDockLabel(entry)}</span>
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              className={sheetOpen || isOverflowActive ? 'mobile-dock-btn is-active' : 'mobile-dock-btn'}
-              aria-label={sheetOpen ? 'Fermer le menu' : 'Ouvrir le menu'}
-              aria-expanded={sheetOpen}
-              onClick={() => (sheetOpen ? closeSheet() : openSheet())}
-            >
-              <span className="mobile-dock-icon" aria-hidden="true">
-                <IconMenuDock size={20} open={sheetOpen} />
-              </span>
-              <span className="mobile-dock-label">Menu</span>
-            </button>
-          </nav>
+          {floatingBar}
+
+          <button
+            type="button"
+            className={sheetOpen ? 'mobile-fab is-open' : 'mobile-fab'}
+            aria-label={sheetOpen ? 'Fermer le menu' : 'Ouvrir le menu'}
+            aria-expanded={sheetOpen}
+            onClick={() => (sheetOpen ? closeSheet() : openSheet())}
+          >
+            <span className="mobile-fab-circle" aria-hidden="true">
+              <IconMenuDock size={21} open={sheetOpen} />
+            </span>
+          </button>
         </div>
       </div>
     </SettingsProvider>

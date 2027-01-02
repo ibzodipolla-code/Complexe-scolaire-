@@ -815,11 +815,340 @@ app.post('/api/ai/analyze-submission', async (req: Request, res: Response) => {
   }
 });
 
+const ADMIN_AGENT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    reply: {
+      type: 'string',
+      description: 'Réponse claire et concise en français pour l’administrateur (peut inclure des formules LaTeX $...$ ou $$...$$).',
+    },
+    proposed_action: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        type: {
+          type: 'string',
+          enum: [
+            'none',
+            'create_class',
+            'delete_class',
+            'create_subject',
+            'delete_subject',
+            'set_class_subjects',
+            'create_student',
+            'create_teacher',
+            'assign_teacher_class',
+            'create_announcement',
+          ],
+          description: 'Type de tâche administrative proposée. Utilise "none" si aucune action en base n’est demandée.',
+        },
+        summary: {
+          type: 'string',
+          description: 'Résumé humain clair et exact de l’action proposée (vide si type == "none").',
+        },
+        warning: {
+          type: 'string',
+          description: 'Avertissement optionnel en cas de suppression ou modification importante (chaîne vide sinon).',
+        },
+        class_name: {
+          type: 'string',
+          description: 'Nom exact de la classe concernée (chaîne vide si non applicable).',
+        },
+        subject_name: {
+          type: 'string',
+          description: 'Nom de la matière concernée (chaîne vide si non applicable).',
+        },
+        subjects: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Liste complète des matières à affilier à une classe (tableau vide si non applicable).',
+        },
+        full_name: {
+          type: 'string',
+          description: 'Nom complet de l’élève ou du professeur à créer (chaîne vide si non applicable).',
+        },
+        track: {
+          type: 'string',
+          enum: ['ecole', 'renforcement', ''],
+          description: 'Voie de l’élève ou de l’affiliation ("ecole", "renforcement" ou "").',
+        },
+        teacher_name: {
+          type: 'string',
+          description: 'Nom du professeur à affilier (chaîne vide si non applicable).',
+        },
+        title: {
+          type: 'string',
+          description: 'Titre de l’annonce (chaîne vide si non applicable).',
+        },
+        body: {
+          type: 'string',
+          description: 'Contenu de l’annonce (chaîne vide si non applicable).',
+        },
+      },
+      required: [
+        'type',
+        'summary',
+        'warning',
+        'class_name',
+        'subject_name',
+        'subjects',
+        'full_name',
+        'track',
+        'teacher_name',
+        'title',
+        'body',
+      ],
+    },
+    has_document: {
+      type: 'boolean',
+      description: 'true uniquement si l’administrateur demande de créer/rédiger/générer un document complet.',
+    },
+    document: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        title: { type: 'string', description: 'Titre du document (vide si has_document == false).' },
+        subtitle: { type: 'string', description: 'Sous-titre élégant ou précision (vide si non applicable).' },
+        category: {
+          type: 'string',
+          enum: ['cours', 'fiche', 'evaluation', 'circulaire', 'rapport', 'autre'],
+        },
+        class_name: { type: 'string', description: 'Classe visée si applicable.' },
+        subject: { type: 'string', description: 'Matière si applicable.' },
+        content_markdown: {
+          type: 'string',
+          description:
+            'Contenu complet en Markdown + LaTeX ($...$ et $$...$$) parfaitement compatible KaTeX. Utilise #, ##, ###, tableaux Markdown | col |, listes -, 1., et encadrés pédagogiques (> **Définition** : ..., > **Théorème** : ..., > **Propriété** : ..., > **Exemple** : ..., > **Remarque** : ...). Vide si has_document == false.',
+        },
+      },
+      required: ['title', 'subtitle', 'category', 'class_name', 'subject', 'content_markdown'],
+    },
+  },
+  required: ['reply', 'proposed_action', 'has_document', 'document'],
+} as const;
+
+const ALLOWED_ACTION_TYPES = new Set([
+  'none',
+  'create_class',
+  'delete_class',
+  'create_subject',
+  'delete_subject',
+  'set_class_subjects',
+  'create_student',
+  'create_teacher',
+  'assign_teacher_class',
+  'create_announcement',
+]);
+
+const ALLOWED_DOC_CATEGORIES = new Set([
+  'cours',
+  'fiche',
+  'evaluation',
+  'circulaire',
+  'rapport',
+  'autre',
+]);
+
+app.post('/api/ai/admin-agent', async (req: Request, res: Response) => {
+  const body = req.body as {
+    role?: unknown;
+    messages?: unknown;
+    schoolContext?: {
+      classes?: unknown;
+      subjects?: unknown;
+      classSubjects?: unknown;
+      teachers?: unknown;
+      studentCount?: unknown;
+      teacherCount?: unknown;
+      announcementTitles?: unknown;
+    };
+  };
+
+  if (body?.role !== 'admin') {
+    res.status(403).json({ error: 'L’assistant IA est réservé exclusivement à l’administrateur.' });
+    return;
+  }
+
+  const config = getOpenRouterConfig();
+  if (!config) {
+    res.status(503).json({
+      error: 'La clé OPENROUTER_API_KEY n’est pas configurée sur le serveur (Settings > Secrets).',
+    });
+    return;
+  }
+
+  const rawMessages = Array.isArray(body?.messages) ? body.messages : [];
+  const cleanMessages = rawMessages
+    .slice(-14)
+    .map((m) => {
+      const entry = m as { role?: unknown; content?: unknown };
+      const role = entry?.role === 'assistant' ? 'assistant' : 'user';
+      const content = typeof entry?.content === 'string' ? entry.content.trim().slice(0, 6000) : '';
+      return { role, content };
+    })
+    .filter((m) => m.content.length > 0);
+
+  if (cleanMessages.length === 0) {
+    res.status(400).json({ error: 'Veuillez écrire un message pour l’assistant IA.' });
+    return;
+  }
+
+  const ctx = body?.schoolContext ?? {};
+  const ctxClasses = Array.isArray(ctx.classes) ? ctx.classes.map((c) => String(c)).slice(0, 40) : [];
+  const ctxSubjects = Array.isArray(ctx.subjects) ? ctx.subjects.map((s) => String(s)).slice(0, 40) : [];
+  const ctxTeachers = Array.isArray(ctx.teachers) ? ctx.teachers.map((t) => String(t)).slice(0, 60) : [];
+  const ctxClassSubjects =
+    ctx.classSubjects && typeof ctx.classSubjects === 'object'
+      ? Object.entries(ctx.classSubjects as Record<string, unknown>)
+          .slice(0, 40)
+          .map(([clsName, arr]) => `${clsName}: ${Array.isArray(arr) ? arr.map(String).join(', ') : ''}`)
+      : [];
+  const studentCount = Number.isFinite(Number(ctx.studentCount)) ? Number(ctx.studentCount) : 0;
+  const teacherCount = Number.isFinite(Number(ctx.teacherCount)) ? Number(ctx.teacherCount) : ctxTeachers.length;
+  const recentAnns = Array.isArray(ctx.announcementTitles)
+    ? ctx.announcementTitles.map((t) => String(t)).slice(0, 10)
+    : [];
+
+  const transcript = cleanMessages
+    .map((m) => `${m.role === 'user' ? 'Administrateur' : 'Assistant'} : ${m.content}`)
+    .join('\n\n');
+
+  const systemPrompt = [
+    'Tu es l’Agent IA d’Administration exclusif du Complexe Scolaire Scientifique d’Excellence CSSE-SADA TAMIMOU WANE (Mbour, Sénégal).',
+    'Tu assistes UNIQUEMENT l’administrateur pour :',
+    '1. Répondre aux questions sur l’établissement, organiser les données et conseiller.',
+    '2. Proposer des tâches administratives concrètes (créer/supprimer une classe, ajouter/supprimer une matière, affilier des matières à une classe, créer un élève ou un professeur, affilier un professeur à une classe, publier une annonce).',
+    '   IMPORTANT SÉCURITÉ : tu NE prétends JAMAIS que l’action est déjà exécutée ! Tu proposes l’action via `proposed_action` et tu expliques à l’administrateur qu’il doit l’autoriser avec son mot de passe administrateur.',
+    '3. Rédiger des documents internes magnifiques (cours scientifiques, fiches de révision, évaluations/devoirs avec barème, circulaires administratives, rapports de classe) via `has_document: true` et `document`.',
+    '   Pour les documents, utilise un Markdown riche et soigné :',
+    '   - Titres `##` et `###` structurés',
+    '   - Formules mathématiques/physiques/chimiques en LaTeX KaTeX (`$...$` en ligne et `$$...$$` en bloc centré)',
+    '   - Tableaux Markdown propres (`| Colonne | ... |`)',
+    '   - Encadrés pédagogiques avec citation Markdown : `> **Définition** : ...`, `> **Théorème** : ...`, `> **Propriété** : ...`, `> **Exemple** : ...`, `> **Remarque** : ...`',
+    '   - Listes à puces et listes numérotées claires',
+    '   - N’inclus jamais de HTML brut ni de préambule LaTeX (`\\documentclass`, `\\begin{document}`).',
+    '4. Respecte scrupuleusement le contexte actuel de l’école (ne pas inventer de noms de classes/profs/élèves inexistants dans les suppressions ou affiliations).',
+    '5. Réponds STRICTEMENT en JSON valide conforme au schéma fourni.',
+  ].join('\n');
+
+  const contextBlock = [
+    '=== État actuel de l’établissement ===',
+    `Effectif élèves : ${studentCount}`,
+    `Effectif professeurs : ${teacherCount}`,
+    `Classes (${ctxClasses.length}) : ${ctxClasses.join(', ') || 'aucune'}`,
+    `Matières (${ctxSubjects.length}) : ${ctxSubjects.join(', ') || 'aucune'}`,
+    ctxClassSubjects.length > 0 ? `Matières par classe :\n${ctxClassSubjects.join('\n')}` : 'Matières par classe : non configurées',
+    `Professeurs : ${ctxTeachers.join(', ') || 'aucun'}`,
+    recentAnns.length > 0 ? `Dernières annonces : ${recentAnns.join(' | ')}` : '',
+    '',
+    '=== Historique de la conversation ===',
+    transcript,
+    '',
+    'Produis la réponse JSON adaptée à la dernière demande de l’administrateur.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  try {
+    const rawText = await callOpenRouterJson({
+      config,
+      systemPrompt,
+      contentParts: [{ type: 'text', text: contextBlock }],
+      schemaName: 'admin_agent_response',
+      schema: ADMIN_AGENT_SCHEMA as unknown as Record<string, unknown>,
+    });
+
+    if (!rawText.trim()) {
+      res.status(502).json({ error: 'Réponse vide reçue du modèle IA. Réessayez.' });
+      return;
+    }
+
+    const parsed = JSON.parse(stripJsonFences(rawText)) as {
+      reply?: string;
+      proposed_action?: {
+        type?: string;
+        summary?: string;
+        warning?: string;
+        class_name?: string;
+        subject_name?: string;
+        subjects?: string[];
+        full_name?: string;
+        track?: string;
+        teacher_name?: string;
+        title?: string;
+        body?: string;
+      };
+      has_document?: boolean;
+      document?: {
+        title?: string;
+        subtitle?: string;
+        category?: string;
+        class_name?: string;
+        subject?: string;
+        content_markdown?: string;
+      };
+    };
+
+    const actionRaw = parsed.proposed_action;
+    const actionType =
+      actionRaw && typeof actionRaw.type === 'string' && ALLOWED_ACTION_TYPES.has(actionRaw.type)
+        ? actionRaw.type
+        : 'none';
+
+    const proposedAction =
+      actionType !== 'none' && actionRaw?.summary?.trim()
+        ? {
+            type: actionType,
+            summary: String(actionRaw.summary ?? '').trim().slice(0, 300),
+            warning: String(actionRaw.warning ?? '').trim().slice(0, 300),
+            class_name: String(actionRaw.class_name ?? '').trim().slice(0, 80),
+            subject_name: String(actionRaw.subject_name ?? '').trim().slice(0, 80),
+            subjects: Array.isArray(actionRaw.subjects)
+              ? actionRaw.subjects.map((s) => String(s ?? '').trim()).filter(Boolean).slice(0, 40)
+              : [],
+            full_name: String(actionRaw.full_name ?? '').trim().slice(0, 120),
+            track: actionRaw.track === 'renforcement' ? 'renforcement' : actionRaw.track === 'ecole' ? 'ecole' : '',
+            teacher_name: String(actionRaw.teacher_name ?? '').trim().slice(0, 120),
+            title: String(actionRaw.title ?? '').trim().slice(0, 200),
+            body: String(actionRaw.body ?? '').trim().slice(0, 5000),
+          }
+        : null;
+
+    const docRaw = parsed.document;
+    const hasDoc = parsed.has_document === true && Boolean(docRaw?.title?.trim() && docRaw?.content_markdown?.trim());
+    const docCategory =
+      docRaw && typeof docRaw.category === 'string' && ALLOWED_DOC_CATEGORIES.has(docRaw.category)
+        ? docRaw.category
+        : 'autre';
+
+    const document = hasDoc
+      ? {
+          title: String(docRaw?.title ?? 'Document').trim().slice(0, 200),
+          subtitle: String(docRaw?.subtitle ?? '').trim().slice(0, 240),
+          category: docCategory,
+          class_name: String(docRaw?.class_name ?? '').trim().slice(0, 80),
+          subject: String(docRaw?.subject ?? '').trim().slice(0, 80),
+          content_markdown: String(docRaw?.content_markdown ?? '').trim().slice(0, 40_000),
+        }
+      : null;
+
+    res.json({
+      reply: String(parsed.reply ?? '').trim().slice(0, 8000) || (document ? 'Voici le document préparé.' : proposedAction ? 'Voici l’action proposée. Veuillez l’autoriser avec votre mot de passe.' : 'Je suis à votre disposition.'),
+      proposed_action: proposedAction,
+      document,
+    });
+  } catch (err) {
+    const mapped = extractOpenRouterError(err);
+    res.status(mapped.status).json({ error: mapped.message });
+  }
+});
+
 async function startServer(): Promise<void> {
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, allowedHosts: true },
+      server: { middlewareMode: true, hmr: false, allowedHosts: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -835,9 +1164,11 @@ async function startServer(): Promise<void> {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://localhost:${PORT}`);
   });
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
 }
 
 void startServer();

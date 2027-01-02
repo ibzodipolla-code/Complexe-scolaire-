@@ -1,161 +1,327 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
+import { doc, getDoc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 
 export type ThemeChoice = 'light' | 'dark';
 export type AccentChoice = 'green' | 'blue' | 'slate';
 
-export type UserSettings = {
+export interface UserSettings {
+  user_id: string;
   theme: ThemeChoice;
   accent: AccentChoice;
   font_scale: number;
-  email_announcements: boolean;
-  email_grades: boolean;
-  signature: string | null;
-  announcement_limit: number | null;
-};
+  email_announcements?: boolean;
+  email_grades?: boolean;
+  signature?: string;
+  announcement_limit?: number | null;
+  updated_at?: string;
+}
 
-export type AppSettings = {
+export interface AppSettings {
   max_note_length: number;
   max_announcement_length: number;
-  contact_email: string | null;
-};
+  contact_email?: string | null;
+  updated_at?: string;
+}
 
-const DEFAULT_USER: UserSettings = {
+export interface SettingsContextValue {
+  user: UserSettings | null;
+  saveUser: (partial: Partial<UserSettings>) => Promise<string | null>;
+  app: AppSettings | null;
+  saveApp: (partial: Partial<AppSettings>) => Promise<string | null>;
+  noteMax: number;
+  announcementMax: number;
+}
+
+const DEFAULT_USER_SETTINGS: UserSettings = {
+  user_id: '',
   theme: 'light',
   accent: 'green',
   font_scale: 100,
-  email_announcements: true,
-  email_grades: true,
-  signature: null,
-  announcement_limit: null,
 };
 
-type SettingsValue = {
-  user: UserSettings | null;
-  app: AppSettings | null;
-  saveUser: (patch: Partial<UserSettings>) => Promise<string | null>;
-  saveApp: (patch: Partial<AppSettings>) => Promise<string | null>;
-  noteMax: number;
-  announcementMax: number;
+const DEFAULT_APP_SETTINGS: AppSettings = {
+  max_note_length: 500,
+  max_announcement_length: 2000,
+  contact_email: null,
 };
 
-const SettingsContext = createContext<SettingsValue>({
-  user: DEFAULT_USER,
-  app: null,
+const SettingsContext = createContext<SettingsContextValue>({
+  user: DEFAULT_USER_SETTINGS,
   saveUser: async () => null,
-  saveApp: async () => 'Non disponible.',
+  app: DEFAULT_APP_SETTINGS,
+  saveApp: async () => null,
   noteMax: 500,
   announcementMax: 2000,
 });
 
-export function useSettings(): SettingsValue {
-  return useContext(SettingsContext);
+const LOCAL_STORAGE_KEY = 'csse_local_settings';
+
+function loadCachedLocalSettings(): Partial<UserSettings> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as Partial<UserSettings>;
+  } catch {
+    return {};
+  }
 }
 
-export function SettingsProvider({ profileId, children }: { profileId: string; children: ReactNode }) {
-  const [user, setUser] = useState<UserSettings | null>(null);
-  const [app, setApp] = useState<AppSettings | null>(null);
+function saveCachedLocalSettings(data: Partial<UserSettings>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(data));
+  } catch {
+    /* ignore storage quota errors */
+  }
+}
 
+function applyDomSettings(theme: ThemeChoice, accent: AccentChoice, fontScale: number): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+
+  if (theme === 'dark') {
+    root.setAttribute('data-theme', 'dark');
+  } else {
+    root.removeAttribute('data-theme');
+  }
+
+  if (accent === 'green') {
+    root.removeAttribute('data-accent');
+  } else {
+    root.setAttribute('data-accent', accent);
+  }
+
+  if (fontScale && fontScale !== 100) {
+    root.style.fontSize = `${fontScale}%`;
+  } else {
+    root.style.fontSize = '';
+  }
+}
+
+export function SettingsProvider({
+  profileId,
+  children,
+}: {
+  profileId?: string;
+  children: ReactNode;
+}) {
+  const [user, setUser] = useState<UserSettings>(() => {
+    const cached = loadCachedLocalSettings();
+    const initial: UserSettings = {
+      ...DEFAULT_USER_SETTINGS,
+      user_id: profileId ?? '',
+      theme: cached.theme === 'dark' ? 'dark' : 'light',
+      accent: cached.accent === 'blue' || cached.accent === 'slate' ? cached.accent : 'green',
+      font_scale: typeof cached.font_scale === 'number' && cached.font_scale >= 80 && cached.font_scale <= 130 ? cached.font_scale : 100,
+    };
+    applyDomSettings(initial.theme, initial.accent, initial.font_scale);
+    return initial;
+  });
+
+  const [app, setApp] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
+
+  // Apply DOM theme/accent/font_scale whenever user preferences change
+  useEffect(() => {
+    applyDomSettings(user.theme, user.accent, user.font_scale);
+  }, [user.theme, user.accent, user.font_scale]);
+
+  // Synchronize user settings with Firestore
   useEffect(() => {
     if (!profileId) return;
-    let cancelled = false;
-    const load = async (): Promise<void> => {
-      try {
-        const [ownSnap, globalSnap] = await Promise.all([
-          getDoc(doc(db, 'user_settings', profileId)),
-          getDoc(doc(db, 'app_settings', '1')),
-        ]);
-        if (cancelled) return;
-        if (globalSnap.exists()) {
-          setApp(globalSnap.data() as AppSettings);
-        }
-        if (ownSnap.exists()) {
-          const raw = ownSnap.data() as Record<string, unknown>;
-          const theme: ThemeChoice = raw.theme === 'dark' ? 'dark' : 'light';
-          const accent: AccentChoice = raw.accent === 'blue' || raw.accent === 'slate' ? raw.accent : 'green';
-          const scaleNum = Number(raw.font_scale);
-          const fontScale = Number.isFinite(scaleNum) ? Math.min(130, Math.max(80, scaleNum)) : 100;
-          setUser({
-            theme,
-            accent,
-            font_scale: fontScale,
-            email_announcements: raw.email_announcements !== false,
-            email_grades: raw.email_grades !== false,
-            signature: typeof raw.signature === 'string' ? raw.signature : null,
-            announcement_limit: typeof raw.announcement_limit === 'number' ? raw.announcement_limit : null,
+
+    const userRef = doc(db, 'user_settings', profileId);
+    let unsubscribed = false;
+
+    const unsub = onSnapshot(
+      userRef,
+      (snap) => {
+        if (unsubscribed) return;
+        if (snap.exists()) {
+          const data = snap.data();
+          const nextUser: UserSettings = {
+            user_id: profileId,
+            theme: data.theme === 'dark' ? 'dark' : 'light',
+            accent: data.accent === 'blue' || data.accent === 'slate' ? data.accent : 'green',
+            font_scale:
+              typeof data.font_scale === 'number' && data.font_scale >= 80 && data.font_scale <= 130
+                ? data.font_scale
+                : 100,
+            email_announcements: typeof data.email_announcements === 'boolean' ? data.email_announcements : undefined,
+            email_grades: typeof data.email_grades === 'boolean' ? data.email_grades : undefined,
+            signature: typeof data.signature === 'string' ? data.signature : undefined,
+            announcement_limit: typeof data.announcement_limit === 'number' ? data.announcement_limit : null,
+          };
+          setUser(nextUser);
+          saveCachedLocalSettings({
+            theme: nextUser.theme,
+            accent: nextUser.accent,
+            font_scale: nextUser.font_scale,
           });
         } else {
-          const initial = { user_id: profileId, ...DEFAULT_USER, updated_at: serverTimestamp() };
-          await setDoc(doc(db, 'user_settings', profileId), initial);
-          if (!cancelled) setUser(DEFAULT_USER);
+          // Initialize document if not yet created
+          const cached = loadCachedLocalSettings();
+          void setDoc(
+            userRef,
+            {
+              user_id: profileId,
+              theme: cached.theme === 'dark' ? 'dark' : 'light',
+              accent: cached.accent === 'blue' || cached.accent === 'slate' ? cached.accent : 'green',
+              font_scale:
+                typeof cached.font_scale === 'number' && cached.font_scale >= 80 && cached.font_scale <= 130
+                  ? cached.font_scale
+                  : 100,
+            },
+            { merge: true },
+          ).catch(() => {
+            /* ignore init failure */
+          });
         }
-      } catch (error) {
-        handleFirestoreError(error, OperationType.GET, `user_settings/${profileId}`);
-      }
-    };
-    void load();
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, `user_settings/${profileId}`);
+      },
+    );
+
     return () => {
-      cancelled = true;
+      unsubscribed = true;
+      unsub();
     };
   }, [profileId]);
 
+  // Synchronize app_settings ('1') with Firestore
   useEffect(() => {
-    if (!user) return;
-    document.documentElement.dataset.theme = user.theme;
-    document.documentElement.dataset.accent = user.accent;
-    document.body.style.zoom = user.font_scale === 100 ? '' : String(user.font_scale / 100);
-    return () => {
-      delete document.documentElement.dataset.theme;
-      delete document.documentElement.dataset.accent;
-      document.body.style.zoom = '';
-    };
-  }, [user]);
+    const appRef = doc(db, 'app_settings', '1');
+    const unsub = onSnapshot(
+      appRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          setApp({
+            max_note_length:
+              typeof data.max_note_length === 'number' && data.max_note_length >= 100 && data.max_note_length <= 5000
+                ? data.max_note_length
+                : 500,
+            max_announcement_length:
+              typeof data.max_announcement_length === 'number' && data.max_announcement_length >= 200 && data.max_announcement_length <= 10000
+                ? data.max_announcement_length
+                : 2000,
+            contact_email: typeof data.contact_email === 'string' ? data.contact_email : null,
+          });
+        }
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, 'app_settings/1');
+      },
+    );
 
-  const saveUser = async (patch: Partial<UserSettings>): Promise<string | null> => {
-    if (!user) return 'Réglages non chargés.';
-    const next = { ...user, ...patch };
-    try {
-      await updateDoc(doc(db, 'user_settings', profileId), {
-        ...patch,
-        updated_at: serverTimestamp(),
+    return () => unsub();
+  }, []);
+
+  const saveUser = useCallback(
+    async (partial: Partial<UserSettings>): Promise<string | null> => {
+      const targetUserId = profileId || user.user_id;
+      const nextUser: UserSettings = {
+        ...user,
+        ...partial,
+        user_id: targetUserId,
+      };
+      setUser(nextUser);
+      saveCachedLocalSettings({
+        theme: nextUser.theme,
+        accent: nextUser.accent,
+        font_scale: nextUser.font_scale,
       });
-      setUser(next);
-      return null;
-    } catch {
-      return 'Le réglage n’a pas pu être enregistré.';
-    }
-  };
 
-  const saveApp = async (patch: Partial<AppSettings>): Promise<string | null> => {
-    try {
-      await setDoc(
-        doc(db, 'app_settings', '1'),
-        {
-          max_note_length: patch.max_note_length ?? app?.max_note_length ?? 500,
-          max_announcement_length: patch.max_announcement_length ?? app?.max_announcement_length ?? 2000,
-          contact_email: patch.contact_email !== undefined ? patch.contact_email : (app?.contact_email ?? null),
+      if (!targetUserId) return null;
+
+      try {
+        const userRef = doc(db, 'user_settings', targetUserId);
+        const snap = await getDoc(userRef);
+        const payload: Record<string, unknown> = {
+          user_id: targetUserId,
+          theme: nextUser.theme,
+          accent: nextUser.accent,
+          font_scale: nextUser.font_scale,
           updated_at: serverTimestamp(),
-        },
-        { merge: true },
-      );
-      setApp((current) => ({
-        max_note_length: patch.max_note_length ?? current?.max_note_length ?? 500,
-        max_announcement_length: patch.max_announcement_length ?? current?.max_announcement_length ?? 2000,
-        contact_email: patch.contact_email !== undefined ? patch.contact_email : (current?.contact_email ?? null),
-      }));
-      return null;
-    } catch {
-      return 'Seule l’administration peut modifier ces limites.';
-    }
-  };
+        };
+        if (nextUser.email_announcements !== undefined) payload.email_announcements = nextUser.email_announcements;
+        if (nextUser.email_grades !== undefined) payload.email_grades = nextUser.email_grades;
+        if (nextUser.signature !== undefined) payload.signature = nextUser.signature;
+        if (nextUser.announcement_limit !== undefined) payload.announcement_limit = nextUser.announcement_limit;
 
-  const noteMax = app?.max_note_length ?? 500;
-  const announcementMax = app?.max_announcement_length ?? 2000;
-
-  return (
-    <SettingsContext.Provider value={{ user, app, saveUser, saveApp, noteMax, announcementMax }}>
-      {children}
-    </SettingsContext.Provider>
+        if (snap.exists()) {
+          await setDoc(userRef, payload, { merge: true });
+        } else {
+          // create requires user_id, theme, accent, font_scale
+          delete payload.updated_at;
+          await setDoc(userRef, payload);
+        }
+        return null;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `user_settings/${targetUserId}`);
+        return 'Impossible d’enregistrer vos préférences.';
+      }
+    },
+    [profileId, user],
   );
+
+  const saveApp = useCallback(
+    async (partial: Partial<AppSettings>): Promise<string | null> => {
+      try {
+        const appRef = doc(db, 'app_settings', '1');
+        const nextApp = {
+          ...app,
+          ...partial,
+        };
+        setApp(nextApp);
+
+        await setDoc(
+          appRef,
+          {
+            max_note_length: nextApp.max_note_length,
+            max_announcement_length: nextApp.max_announcement_length,
+            contact_email: nextApp.contact_email ?? null,
+            updated_at: serverTimestamp(),
+          },
+          { merge: true },
+        );
+        return null;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, 'app_settings/1');
+        return 'Impossible d’enregistrer la configuration de l’établissement.';
+      }
+    },
+    [app],
+  );
+
+  const noteMax = app.max_note_length ?? 500;
+  const announcementMax = app.max_announcement_length ?? 2000;
+
+  const value = useMemo(
+    () => ({
+      user,
+      saveUser,
+      app,
+      saveApp,
+      noteMax,
+      announcementMax,
+    }),
+    [user, saveUser, app, saveApp, noteMax, announcementMax],
+  );
+
+  return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;
+}
+
+export function useSettings(): SettingsContextValue {
+  return useContext(SettingsContext);
 }

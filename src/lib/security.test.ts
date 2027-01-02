@@ -337,8 +337,15 @@ describe('UX & Authorization Safeguards', () => {
     assert.match(rules, /isValidAssignment[\s\S]*track in \['ecole', 'renforcement'\]/);
 
     const publicSrc = readFileSync(resolve(process.cwd(), 'src/PublicSite.tsx'), 'utf8');
-    assert.match(publicSrc, /subscribeClasses/);
-    assert.doesNotMatch(publicSrc, /const LEVELS = \[/);
+    assert.doesNotMatch(publicSrc, /subscribeClasses/);
+    assert.doesNotMatch(publicSrc, /Actualités/);
+    assert.match(publicSrc, /6e à 3e|6e à la 3e/);
+    assert.match(publicSrc, /Lycée Scientifique|séries scientifiques/i);
+
+    const htmlSrc = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
+    assert.match(htmlSrc, /6e à la 3e/);
+    assert.match(htmlSrc, /twitter:card/);
+    assert.match(htmlSrc, /application\/ld\+json/);
 
     const teacherSrc = readFileSync(resolve(process.cwd(), 'src/TeacherApp.tsx'), 'utf8');
     assert.match(teacherSrc, /subscribeClasses/);
@@ -389,7 +396,7 @@ describe('LaTeX, Quiz IA, Galerie interne, Camera & Lecteur interne', () => {
     assert.equal(partial.details[1].explanation, "$(x^2)'=2x$");
   });
 
-  it('keeps server OpenRouter GLM-5.3 Flash routes, separated quiz answer keys, internal reader, gallery upload, camera capture, and no voice messaging', () => {
+  it('keeps server OpenRouter GLM-5.3 Flash routes, separated quiz answer keys, internal reader, gallery upload, camera capture, and safe voice audio allowlist', () => {
     const serverSrc = readFileSync(resolve(process.cwd(), 'server.ts'), 'utf8');
     assert.match(serverSrc, /\/api\/ai\/generate-quiz/);
     assert.match(serverSrc, /\/api\/ai\/analyze-submission/);
@@ -403,7 +410,7 @@ describe('LaTeX, Quiz IA, Galerie interne, Camera & Lecteur interne', () => {
 
     const rulesSrc = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
     assert.match(rulesSrc, /data\.kind in \['text', 'file'\]/);
-    assert.doesNotMatch(rulesSrc, /\^data:audio\//);
+    assert.match(rulesSrc, /\^data:audio\/\(webm\|mp4\|mpeg\|mp3\|ogg\|wav\|x-wav\|aac\|x-m4a\|opus\)/);
     assert.doesNotMatch(rulesSrc, /\^data:video\//);
     assert.doesNotMatch(rulesSrc, /match \/videos\//);
     assert.match(rulesSrc, /data\.encoding == 'gzip'/);
@@ -494,4 +501,96 @@ describe('LaTeX, Quiz IA, Galerie interne, Camera & Lecteur interne', () => {
     assert.equal(noisePacked.storedSize, noise.byteLength);
   });
 });
+
+describe('Quiz séquentiel, Initialisation, Programme de cours et Tableau A4', () => {
+  it('enforces sequential quiz answering without question jump strip', () => {
+    const quizStudentSrc = readFileSync(resolve(process.cwd(), 'src/components/QuizStudentPanel.tsx'), 'utf8');
+    assert.doesNotMatch(quizStudentSrc, /qz-runner-nav|qz-runner-dot/);
+    assert.match(quizStudentSrc, /allAnswered/);
+
+    const quizTeacherSrc = readFileSync(resolve(process.cwd(), 'src/components/QuizTeacherPanel.tsx'), 'utf8');
+    assert.match(quizTeacherSrc, /qz-q-pager/);
+  });
+
+  it('includes Firestore rules for class_subjects and course_programs', () => {
+    const rules = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    assert.match(rules, /match \/class_subjects\/\{classId\}/);
+    assert.match(rules, /isValidClassSubjects/);
+    assert.match(rules, /match \/course_programs\/\{programId\}/);
+    assert.match(rules, /isValidCourseProgram/);
+  });
+
+  it('integrates Admin initialization into existing tabs, removes level selector on class creation, and optimizes landing bundle', () => {
+    const adminSrc = readFileSync(resolve(process.cwd(), 'src/AdminApp.tsx'), 'utf8');
+    assert.doesNotMatch(adminSrc, /InitialisationScreen/);
+    assert.doesNotMatch(adminSrc, /id:\s*'init'/);
+    assert.doesNotMatch(adminSrc, /newClassLevel/);
+    assert.match(adminSrc, /SubjectsStudioScreen/);
+    assert.match(adminSrc, /id:\s*'subjects',\s*label:\s*'Matières'/);
+    assert.match(adminSrc, /ClassRosterA4Modal/);
+    assert.match(adminSrc, /saveClassSubjects/);
+
+    const appSrc = readFileSync(resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+    assert.doesNotMatch(appSrc, /from '@\/lib\/auth'/);
+    assert.match(appSrc, /from '@\/lib\/sessionState'/);
+
+    const teacherSrc = readFileSync(resolve(process.cwd(), 'src/TeacherApp.tsx'), 'utf8');
+    assert.match(teacherSrc, /CourseProgramPanel/);
+    assert.match(teacherSrc, /course-class-tile/);
+    assert.match(teacherSrc, /allowMultiClass/);
+
+    const studentSrc = readFileSync(resolve(process.cwd(), 'src/StudentApp.tsx'), 'utf8');
+    assert.match(studentSrc, /CourseProgramPanel/);
+    assert.match(studentSrc, /fetchCourseProgramsForClasses/);
+    assert.doesNotMatch(studentSrc, /'evaluations'|"evaluations"/);
+
+    const a4Src = readFileSync(resolve(process.cwd(), 'src/components/ClassRosterA4Modal.tsx'), 'utf8');
+    assert.match(a4Src, /splitPersonName/);
+    assert.match(a4Src, /<th>Prénom<\/th>/);
+    assert.match(a4Src, /<th>Nom<\/th>/);
+    assert.match(a4Src, /Identifiant/);
+    assert.doesNotMatch(a4Src, /display_password|password/);
+  });
+
+  it('replaces Comptes with Élève and Professeur tabs, secures class & subject creation with admin password, and eliminates wide admin/teacher tables', () => {
+    const adminSrc = readFileSync(resolve(process.cwd(), 'src/AdminApp.tsx'), 'utf8');
+    assert.doesNotMatch(adminSrc, /id:\s*'accounts'/);
+    assert.doesNotMatch(adminSrc, /<table/);
+    assert.match(adminSrc, /id:\s*'students',\s*label:\s*'Élève'/);
+    assert.match(adminSrc, /id:\s*'teachers',\s*label:\s*'Professeur'/);
+    assert.match(adminSrc, /createClassPassword/);
+    assert.match(adminSrc, /verifyAdminPassword\(createClassPassword\)/);
+    assert.match(adminSrc, /verifyAdminPassword\(adminPassword\)/);
+    assert.match(adminSrc, /verifyAdminPassword\(adminPwd\)/);
+    assert.doesNotMatch(adminSrc, /SUBJECT_PRESETS|subject-studio-presets|subject-studio-grid/);
+    assert.match(adminSrc, /Sélectionner les matières/);
+    assert.match(adminSrc, /modalStep === 'name'/);
+    assert.match(adminSrc, /modalStep === 'password'/);
+    assert.match(adminSrc, /aria-haspopup="menu"/);
+
+    const teacherSrc = readFileSync(resolve(process.cwd(), 'src/TeacherApp.tsx'), 'utf8');
+    assert.doesNotMatch(teacherSrc, /<table/);
+    assert.match(teacherSrc, /teacher-raw-list/);
+
+    const shellSrc = readFileSync(resolve(process.cwd(), 'src/AppShell.tsx'), 'utf8');
+    assert.doesNotMatch(shellSrc, /sidebar-footer|mobile-sheet-footer/);
+    assert.match(shellSrc, /aria-label="Paramètres"/);
+
+    const cssSrc = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
+    assert.match(cssSrc, /@media \(max-width: 900px\)[\s\S]*?\.content \{[\s\S]*?overflow-y:\s*auto;[\s\S]*?border-radius:\s*26px 26px 0 0;/);
+    assert.match(cssSrc, /\.subjects-modal-head/);
+    assert.match(cssSrc, /body:has\(\.backdrop, \.a4-reader-backdrop, \.media-lightbox\) \.mobile-fab/);
+
+    const uiSrc = readFileSync(resolve(process.cwd(), 'src/components/ui.tsx'), 'utf8');
+    assert.match(uiSrc, /createPortal\(/);
+    assert.match(uiSrc, /document\.body/);
+
+    const docSrc = readFileSync(resolve(process.cwd(), 'src/components/DocumentViewer.tsx'), 'utf8');
+    assert.match(docSrc, /createPortal\(/);
+
+    const a4Src = readFileSync(resolve(process.cwd(), 'src/components/ClassRosterA4Modal.tsx'), 'utf8');
+    assert.match(a4Src, /createPortal\(/);
+  });
+});
+
 

@@ -24,6 +24,24 @@ export type ClassInfo = {
   level: number;
 };
 
+export type ClassSubjectsMap = Record<string, string[]>;
+
+export type ProgramItem = {
+  id: string;
+  title: string;
+  notes?: string | null;
+  done?: boolean;
+};
+
+export type CourseProgram = {
+  id: string;
+  class_id: string;
+  subject: string;
+  items: ProgramItem[];
+  updated_by: string;
+  updated_at: string;
+};
+
 export type BaremeItem = {
   label: string;
   max_points: number;

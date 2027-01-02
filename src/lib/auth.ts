@@ -13,6 +13,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, setActiveSessionContext } from '@/lib/firebase';
 import { isValidCatalogAvatarForRole, isWebpAvatar, pickRandomCatalogAvatar } from '@/lib/avatars';
+import { getSessionProfile, publishSessionProfile, subscribeSession } from '@/lib/sessionState';
 import { purgeObsoleteAccounts } from '@/lib/school';
 import type { Profile } from '@/types';
 
@@ -30,30 +31,14 @@ const INITIAL_ADMIN_HASH = 'fb9e93d9be6b2a1a31f10b8a781284bf7feaefbc2594708579a4
 /** Mot de passe initial commun attribué automatiquement à chaque nouvel élève (en minuscules). */
 export const DEFAULT_STUDENT_PASSWORD = 'csse2026';
 
-/* ---------- Session en mémoire ---------- */
-
-let currentProfile: Profile | null = null;
-const sessionListeners = new Set<(profile: Profile | null) => void>();
+/* ---------- Session en mémoire (partagée via sessionState.ts) ---------- */
 
 function setSessionProfile(profile: Profile | null): void {
-  currentProfile = profile;
   setActiveSessionContext(profile?.id ?? null, profile?.identifiant ?? null);
-  for (const listener of sessionListeners) {
-    listener(profile);
-  }
+  publishSessionProfile(profile);
 }
 
-export function getSessionProfile(): Profile | null {
-  return currentProfile;
-}
-
-export function subscribeSession(listener: (profile: Profile | null) => void): () => void {
-  sessionListeners.add(listener);
-  listener(currentProfile);
-  return () => {
-    sessionListeners.delete(listener);
-  };
-}
+export { getSessionProfile, subscribeSession };
 
 /* ---------- Hachage de mot de passe (SHA-256 itéré avec sel) ---------- */
 
@@ -483,8 +468,9 @@ export async function updateOwnFullName(userId: string, fullName: string): Promi
       full_name: fullName,
       updated_at: serverTimestamp(),
     });
-    if (currentProfile && currentProfile.id === userId) {
-      setSessionProfile({ ...currentProfile, full_name: fullName });
+    const active = getSessionProfile();
+    if (active && active.id === userId) {
+      setSessionProfile({ ...active, full_name: fullName });
     }
     return null;
   } catch {
@@ -504,8 +490,9 @@ export async function updateOwnAvatar(
       avatar,
       updated_at: serverTimestamp(),
     });
-    if (currentProfile && currentProfile.id === profile.id) {
-      setSessionProfile({ ...currentProfile, avatar });
+    const active = getSessionProfile();
+    if (active && active.id === profile.id) {
+      setSessionProfile({ ...active, avatar });
     }
     return null;
   } catch {
@@ -514,12 +501,14 @@ export async function updateOwnAvatar(
 }
 
 export async function changePassword(newPassword: string): Promise<string | null> {
-  if (!currentProfile) return 'Session expirée.';
-  return setAccountPassword(currentProfile, newPassword, { actor: 'self' });
+  const active = getSessionProfile();
+  if (!active) return 'Session expirée.';
+  return setAccountPassword(active, newPassword, { actor: 'self' });
 }
 
 export async function verifyAdminPassword(password: string): Promise<{ ok: boolean; error: string | null }> {
-  if (!currentProfile || currentProfile.role !== 'admin') {
+  const active = getSessionProfile();
+  if (!active || active.role !== 'admin') {
     return { ok: false, error: 'Action réservée à l’administration.' };
   }
   if (!password) {

@@ -1,3 +1,4 @@
+import '@/index.css';
 import { FormEvent, useState } from 'react';
 import { ArrowLeft, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { Logo } from '@/components/BrandLogo';
@@ -29,9 +30,10 @@ export default function LoginPage({ onSignedIn }: { onSignedIn: (profile: Profil
     <div className="auth-split">
       <aside className="auth-showcase" aria-label="Présentation de l’établissement">
         <img
-          src="/1797890138954.jpg"
+          src="/hero-960.webp"
           alt="Campus du lycée scientifique CSSE-SADA Tamimou Wane"
           className="auth-showcase-bg"
+          decoding="async"
           referrerPolicy="no-referrer"
         />
         <div className="auth-showcase-scrim" aria-hidden="true" />

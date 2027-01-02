@@ -2,6 +2,7 @@ import {
   addDoc,
   collection,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
@@ -183,39 +184,110 @@ export function mapMailDocs(docs: Array<{ id: string; data: () => Record<string,
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
 
+function isPermissionError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = 'code' in error ? String((error as { code?: unknown }).code) : '';
+  const message = error instanceof Error ? error.message : String(error);
+  return code === 'permission-denied' || /Missing or insufficient permissions/i.test(message);
+}
+
 export async function fetchStudentMailRecipients(classId: string | null): Promise<MailRecipient[]> {
+  const recipients: MailRecipient[] = [];
+
   try {
-    const [adminSnap, assignmentsSnap] = await Promise.all([
-      getDocs(query(collection(db, 'profiles'), where('role', '==', 'admin'), limit(5))),
-      classId
-        ? getDocs(query(collection(db, 'teacher_class_assignments'), where('class_id', '==', classId), limit(50)))
-        : Promise.resolve(null),
-    ]);
-
-    const assignedTeacherIds = new Set<string>(
-      assignmentsSnap ? assignmentsSnap.docs.map((d) => String(d.data().teacher_id ?? '')).filter(Boolean) : [],
-    );
-
-    const teacherSnap = assignedTeacherIds.size > 0
-      ? await getDocs(query(collection(db, 'profiles'), where('role', '==', 'teacher'), limit(100)))
-      : null;
-
-    const recipients: MailRecipient[] = [];
-
-    for (const d of adminSnap.docs) {
-      if (d.id !== 'admin') continue;
-      const data = d.data();
+    const adminSnap = await getDoc(doc(db, 'profiles', 'admin'));
+    if (adminSnap.exists()) {
+      const data = adminSnap.data() as Record<string, unknown>;
       recipients.push({
-        id: d.id,
+        id: adminSnap.id,
         full_name: String(data.full_name ?? 'Administration'),
         role: 'admin',
         detail: 'Administration',
         avatar: typeof data.avatar === 'string' ? data.avatar : null,
       });
     }
+  } catch (error) {
+    if (!isPermissionError(error)) {
+      handleFirestoreError(error, OperationType.GET, 'profiles/admin');
+    }
+  }
 
-    if (teacherSnap) {
-      const teachers: MailRecipient[] = [];
+  if (!classId) return recipients;
+
+  const assignedTeacherIds = new Set<string>();
+  let preloadedTeachers: Map<string, Record<string, unknown>> | null = null;
+
+  try {
+    const assignmentsSnap = await getDocs(
+      query(collection(db, 'teacher_class_assignments'), where('class_id', '==', classId), limit(50)),
+    );
+    for (const d of assignmentsSnap.docs) {
+      const tid = String(d.data().teacher_id ?? '');
+      if (tid) assignedTeacherIds.add(tid);
+    }
+  } catch (error) {
+    if (!isPermissionError(error)) {
+      handleFirestoreError(error, OperationType.LIST, 'teacher_class_assignments');
+    }
+    try {
+      const tSnap = await getDocs(query(collection(db, 'profiles'), where('role', '==', 'teacher'), limit(100)));
+      preloadedTeachers = new Map<string, Record<string, unknown>>();
+      const teacherIds: string[] = [];
+      for (const d of tSnap.docs) {
+        preloadedTeachers.set(d.id, d.data() as Record<string, unknown>);
+        teacherIds.push(d.id);
+      }
+
+      for (let i = 0; i < teacherIds.length; i += 10) {
+        const chunk = teacherIds.slice(i, i + 10);
+        try {
+          const chunkSnap = await getDocs(
+            query(collection(db, 'teacher_class_assignments'), where('teacher_id', 'in', chunk), limit(100)),
+          );
+          for (const d of chunkSnap.docs) {
+            const data = d.data();
+            if (String(data.class_id ?? '') === classId && typeof data.teacher_id === 'string' && data.teacher_id) {
+              assignedTeacherIds.add(data.teacher_id);
+            }
+          }
+        } catch {
+          const directChecks = await Promise.all(
+            chunk.flatMap((tid) => [
+              getDoc(doc(db, 'teacher_class_assignments', `${tid}_${classId}`)).catch(() => null),
+              getDoc(doc(db, 'teacher_class_assignments', `${tid}_${classId}_renforcement`)).catch(() => null),
+            ]),
+          );
+          for (const snap of directChecks) {
+            if (snap && snap.exists()) {
+              const tid = String((snap.data() as Record<string, unknown>).teacher_id ?? '');
+              if (tid) assignedTeacherIds.add(tid);
+            }
+          }
+        }
+      }
+    } catch {
+      return recipients;
+    }
+  }
+
+  if (assignedTeacherIds.size === 0) return recipients;
+
+  const teachers: MailRecipient[] = [];
+
+  if (preloadedTeachers) {
+    for (const [id, data] of preloadedTeachers.entries()) {
+      if (!assignedTeacherIds.has(id)) continue;
+      teachers.push({
+        id,
+        full_name: String(data.full_name ?? 'Professeur'),
+        role: 'teacher',
+        detail: typeof data.subject === 'string' && data.subject.trim() ? data.subject.trim() : 'Professeur',
+        avatar: typeof data.avatar === 'string' ? data.avatar : null,
+      });
+    }
+  } else {
+    try {
+      const teacherSnap = await getDocs(query(collection(db, 'profiles'), where('role', '==', 'teacher'), limit(100)));
       for (const d of teacherSnap.docs) {
         if (!assignedTeacherIds.has(d.id)) continue;
         const data = d.data();
@@ -227,14 +299,30 @@ export async function fetchStudentMailRecipients(classId: string | null): Promis
           avatar: typeof data.avatar === 'string' ? data.avatar : null,
         });
       }
-      teachers.sort((a, b) => a.full_name.localeCompare(b.full_name, 'fr'));
-      recipients.push(...teachers);
+    } catch (error) {
+      if (!isPermissionError(error)) {
+        handleFirestoreError(error, OperationType.LIST, 'profiles');
+      }
+      const directSnaps = await Promise.all(
+        [...assignedTeacherIds].slice(0, 50).map((id) => getDoc(doc(db, 'profiles', id)).catch(() => null)),
+      );
+      for (const snap of directSnaps) {
+        if (!snap || !snap.exists()) continue;
+        const data = snap.data() as Record<string, unknown>;
+        teachers.push({
+          id: snap.id,
+          full_name: String(data.full_name ?? 'Professeur'),
+          role: 'teacher',
+          detail: typeof data.subject === 'string' && data.subject.trim() ? data.subject.trim() : 'Professeur',
+          avatar: typeof data.avatar === 'string' ? data.avatar : null,
+        });
+      }
     }
-
-    return recipients;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'profiles');
   }
+
+  teachers.sort((a, b) => a.full_name.localeCompare(b.full_name, 'fr'));
+  recipients.push(...teachers);
+  return recipients;
 }
 
 export function newMailThreadId(): string {

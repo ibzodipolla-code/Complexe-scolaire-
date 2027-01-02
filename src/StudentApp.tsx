@@ -1,8 +1,10 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { addDoc, collection, doc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
-import { ArrowRight, Camera, Eye, Upload } from 'lucide-react';
+import '@/index.css';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { addDoc, collection, doc, getDocs, limit, onSnapshot, orderBy, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+import { ArrowRight, Award, Camera, Clock, Eye, RefreshCw, Upload } from 'lucide-react';
 import AppShell, { type NavEntry } from '@/AppShell';
 import { AttachmentPreview } from '@/components/AttachmentPreview';
+import { CourseProgramPanel } from '@/components/CourseProgramPanel';
 import { LatexText } from '@/components/LatexText';
 import { Badge, EmptyState, FilterTabs, KpiStrip, MetaLine, Modal, PageHeader, SearchBar } from '@/components/ui';
 
@@ -13,8 +15,9 @@ const DocumentViewer = lazy(() => import('@/components/DocumentViewer').then((m)
 const QuizStudentPanel = lazy(() => import('@/components/QuizStudentPanel').then((m) => ({ default: m.QuizStudentPanel })));
 import { requestSubmissionAnalysis, storedAttachmentToBase64 } from '@/lib/aiClient';
 import { analyzeSubmissionText } from '@/lib/aiDetector';
-import { db, FIRESTORE_EPOCH, handleFirestoreError, OperationType, timestampToIso } from '@/lib/firebase';
+import { db, FIRESTORE_EPOCH, timestampToIso } from '@/lib/firebase';
 import { fetchStudentMailRecipients, type MailRecipient } from '@/lib/mail';
+import { fetchClassSubjects, fetchCourseProgramsForClasses, subscribeClasses } from '@/lib/school';
 import { removeSchoolFile, uploadSchoolFile } from '@/lib/storage';
 import { useSettings } from '@/lib/settings';
 import {
@@ -23,7 +26,9 @@ import {
   identifierOf,
   type Announcement,
   type BaremeItem,
+  type ClassInfo,
   type CourseItem,
+  type CourseProgram,
   type Exercise,
   type PracticeExercise,
   type Profile,
@@ -63,6 +68,9 @@ export default function StudentApp({ profile }: { profile: Profile }) {
     setSubPage(null);
     setNavTick((n) => n + 1);
   };
+  const [classes, setClasses] = useState<ClassInfo[]>([]);
+  const [classSubjects, setClassSubjects] = useState<string[]>([]);
+  const [coursePrograms, setCoursePrograms] = useState<CourseProgram[]>([]);
   const [courses, setCourses] = useState<CourseItem[]>([]);
   const [practiceExercises, setPracticeExercises] = useState<PracticeExercise[]>([]);
   const [exercises, setExercises] = useState<Exercise[]>([]);
@@ -70,71 +78,121 @@ export default function StudentApp({ profile }: { profile: Profile }) {
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [mailRecipients, setMailRecipients] = useState<MailRecipient[]>([]);
   const [loading, setLoading] = useState(true);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<SubmitState>(null);
+  const [viewingResult, setViewingResult] = useState<{ submission: Submission; exercise: Exercise | null } | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [readerDoc, setReaderDoc] = useState<{ path: string; title: string } | null>(null);
   const mobileCameraRef = useRef<HTMLInputElement | null>(null);
   const fileUploadRef = useRef<HTMLInputElement | null>(null);
+
+  const loadStaticResources = useCallback(async (): Promise<void> => {
+    if (!profile.class_id) return;
+    try {
+      const [crsSnap, pracSnap, annSnap, affiliatedSubj, loadedPrograms] = await Promise.all([
+        getDocs(query(collection(db, 'courses'), where('class_id', '==', profile.class_id), limit(100))),
+        getDocs(query(collection(db, 'practice_exercises'), where('class_id', '==', profile.class_id), limit(100))),
+        getDocs(query(collection(db, 'announcements'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(100))),
+        fetchClassSubjects(profile.class_id),
+        fetchCourseProgramsForClasses([profile.class_id]),
+      ]);
+      setClassSubjects(affiliatedSubj);
+      setCoursePrograms(loadedPrograms);
+      void fetchStudentMailRecipients(profile.class_id)
+        .then(setMailRecipients)
+        .catch(() => undefined);
+
+      setCourses(
+        crsSnap.docs
+          .map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              class_id: String(data.class_id ?? ''),
+              teacher_id: String(data.teacher_id ?? ''),
+              subject: (data.subject as string | null) ?? null,
+              title: String(data.title ?? ''),
+              description: (data.description as string | null) ?? null,
+              attachment_url: (data.attachment_url as string | null) ?? null,
+              attachment_name: (data.attachment_name as string | null) ?? null,
+              created_at: timestampToIso(data.created_at),
+            };
+          })
+          .sort((a, b) => b.created_at.localeCompare(a.created_at)),
+      );
+
+      setPracticeExercises(
+        pracSnap.docs
+          .map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              class_id: String(data.class_id ?? ''),
+              teacher_id: String(data.teacher_id ?? ''),
+              subject: (data.subject as string | null) ?? null,
+              title: String(data.title ?? ''),
+              description: (data.description as string | null) ?? null,
+              attachment_url: (data.attachment_url as string | null) ?? null,
+              attachment_name: (data.attachment_name as string | null) ?? null,
+              created_at: timestampToIso(data.created_at),
+            };
+          })
+          .sort((a, b) => b.created_at.localeCompare(a.created_at)),
+      );
+
+      setAnnouncements(
+        annSnap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            author_id: String(data.author_id ?? ''),
+            title: String(data.title ?? ''),
+            body: String(data.body ?? ''),
+            created_at: timestampToIso(data.created_at),
+          };
+        }),
+      );
+    } catch {
+      setSyncError('Certaines ressources n’ont pas pu être actualisées.');
+    }
+  }, [profile.class_id]);
 
   useEffect(() => {
     if (!profile.class_id) {
       setLoading(false);
       return;
     }
-    const load = async (): Promise<void> => {
-      try {
-        const [crsSnap, pracSnap, exSnap, subSnap, annSnap, recipients] = await Promise.all([
-          getDocs(query(collection(db, 'courses'), where('class_id', '==', profile.class_id), limit(100))),
-          getDocs(query(collection(db, 'practice_exercises'), where('class_id', '==', profile.class_id), limit(100))),
-          getDocs(query(collection(db, 'exercises'), where('class_id', '==', profile.class_id), limit(100))),
-          getDocs(query(collection(db, 'submissions'), where('student_id', '==', profile.id), limit(100))),
-          getDocs(query(collection(db, 'announcements'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(100))),
-          fetchStudentMailRecipients(profile.class_id),
-        ]);
-        setMailRecipients(recipients);
 
-        setCourses(
-          crsSnap.docs
-            .map((d) => {
-              const data = d.data();
-              return {
-                id: d.id,
-                class_id: String(data.class_id ?? ''),
-                teacher_id: String(data.teacher_id ?? ''),
-                subject: (data.subject as string | null) ?? null,
-                title: String(data.title ?? ''),
-                description: (data.description as string | null) ?? null,
-                attachment_url: (data.attachment_url as string | null) ?? null,
-                attachment_name: (data.attachment_name as string | null) ?? null,
-                created_at: timestampToIso(data.created_at),
-              };
-            })
-            .sort((a, b) => b.created_at.localeCompare(a.created_at)),
-        );
+    let cancelled = false;
+    let exReady = false;
+    let subReady = false;
+    const markReady = (): void => {
+      if (!cancelled && exReady && subReady) {
+        setLoading(false);
+      }
+    };
 
-        setPracticeExercises(
-          pracSnap.docs
-            .map((d) => {
-              const data = d.data();
-              return {
-                id: d.id,
-                class_id: String(data.class_id ?? ''),
-                teacher_id: String(data.teacher_id ?? ''),
-                subject: (data.subject as string | null) ?? null,
-                title: String(data.title ?? ''),
-                description: (data.description as string | null) ?? null,
-                attachment_url: (data.attachment_url as string | null) ?? null,
-                attachment_name: (data.attachment_name as string | null) ?? null,
-                created_at: timestampToIso(data.created_at),
-              };
-            })
-            .sort((a, b) => b.created_at.localeCompare(a.created_at)),
-        );
+    void loadStaticResources().finally(() => {
+      if (!cancelled && exReady && subReady) setLoading(false);
+    });
 
+    const unsubExercises = onSnapshot(
+      query(collection(db, 'exercises'), where('class_id', '==', profile.class_id), limit(100)),
+      (exSnap) => {
+        if (cancelled) return;
+        setSyncError(null);
         setExercises(
           exSnap.docs
             .map((d) => {
               const data = d.data();
+              const rawBareme = Array.isArray(data.bareme) ? data.bareme : [];
+              const bareme: BaremeItem[] = rawBareme
+                .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
+                .map((b) => ({
+                  label: String(b.label ?? '').trim(),
+                  max_points: Number(b.max_points ?? 0),
+                }))
+                .filter((b) => b.label.length > 0 && Number.isFinite(b.max_points) && b.max_points > 0);
               return {
                 id: d.id,
                 class_id: String(data.class_id ?? ''),
@@ -143,14 +201,30 @@ export default function StudentApp({ profile }: { profile: Profile }) {
                 instruction: String(data.instruction ?? ''),
                 due_at: String(data.due_at ?? ''),
                 attachment_url: (data.attachment_url as string | null) ?? null,
-                total_points: typeof data.total_points === 'number' ? data.total_points : 20,
-                bareme: Array.isArray(data.bareme) ? (data.bareme as BaremeItem[]) : undefined,
+                total_points: typeof data.total_points === 'number' && data.total_points > 0 ? data.total_points : 20,
+                bareme: bareme.length > 0 ? bareme : undefined,
                 created_at: timestampToIso(data.created_at),
               };
             })
             .sort((a, b) => a.due_at.localeCompare(b.due_at)),
         );
+        exReady = true;
+        markReady();
+      },
+      (error) => {
+        if (cancelled) return;
+        console.error('Firestore Error: exercises listener', error);
+        setSyncError('Impossible de charger les devoirs pour le moment.');
+        exReady = true;
+        markReady();
+      },
+    );
 
+    const unsubSubmissions = onSnapshot(
+      query(collection(db, 'submissions'), where('student_id', '==', profile.id), limit(100)),
+      (subSnap) => {
+        if (cancelled) return;
+        setSyncError(null);
         setSubmissions(
           subSnap.docs
             .map((d) => {
@@ -169,27 +243,29 @@ export default function StudentApp({ profile }: { profile: Profile }) {
             })
             .sort((a, b) => b.created_at.localeCompare(a.created_at)),
         );
+        subReady = true;
+        markReady();
+      },
+      (error) => {
+        if (cancelled) return;
+        console.error('Firestore Error: submissions listener', error);
+        setSyncError('Impossible de charger vos rendus et notes pour le moment.');
+        subReady = true;
+        markReady();
+      },
+    );
 
-        setAnnouncements(
-          annSnap.docs.map((d) => {
-            const data = d.data();
-            return {
-              id: d.id,
-              author_id: String(data.author_id ?? ''),
-              title: String(data.title ?? ''),
-              body: String(data.body ?? ''),
-              created_at: timestampToIso(data.created_at),
-            };
-          }),
-        );
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, 'student_workspace');
-      } finally {
-        setLoading(false);
-      }
+    const unsubClasses = subscribeClasses((nextClasses) => {
+      if (!cancelled) setClasses(nextClasses);
+    });
+
+    return () => {
+      cancelled = true;
+      unsubClasses();
+      unsubExercises();
+      unsubSubmissions();
     };
-    void load();
-  }, [profile]);
+  }, [loadStaticResources, profile.class_id, profile.id]);
 
   if (loading) return <div className="boot">Chargement de votre espace…</div>;
 
@@ -295,6 +371,22 @@ export default function StudentApp({ profile }: { profile: Profile }) {
     setReaderDoc({ path, title });
   };
 
+  const submissionByExercise = new Map<string, Submission>();
+  for (const sub of submissions) {
+    if (!submissionByExercise.has(sub.exercise_id)) {
+      submissionByExercise.set(sub.exercise_id, sub);
+    }
+  }
+
+  const openResult = (submission: Submission): void => {
+    const exercise = exercises.find((ex) => ex.id === submission.exercise_id) ?? null;
+    setViewingResult({ submission, exercise });
+  };
+
+  const studentClassInfo: ClassInfo | null = profile.class_id
+    ? classes.find((c) => c.id === profile.class_id) ?? { id: profile.class_id, name: profile.class_id, level: 0 }
+    : null;
+
   const screens: Record<string, ReactNode> = {
     overview: (
       <OverviewScreen
@@ -302,9 +394,11 @@ export default function StudentApp({ profile }: { profile: Profile }) {
         coursesCount={courses.length}
         practiceCount={practiceExercises.length}
         pending={pending}
-        submissionsCount={submissions.length}
+        submissions={submissions}
+        exercises={exercises}
         announcements={announcements.slice(0, 3)}
         onSubmit={openSubmit}
+        onViewResult={openResult}
         onNavigate={handleNavigate}
       />
     ),
@@ -319,15 +413,27 @@ export default function StudentApp({ profile }: { profile: Profile }) {
       />
     ),
     courses: (
-      <StudentResourcesScreen
-        title="Cours"
-        subtitle="Lecture intégrée sur la plateforme · sans échéance"
-        searchPlaceholder="Rechercher un cours…"
-        emptyTitle="Aucun cours publié pour votre classe"
-        emptyIcon={<IconBookCourse size={24} />}
-        items={courses}
-        onRead={openDocument}
-      />
+      <>
+        <StudentResourcesScreen
+          title="Cours"
+          subtitle="Lecture intégrée sur la plateforme · cours et programme de votre classe"
+          searchPlaceholder="Rechercher un cours…"
+          emptyTitle="Aucun cours publié pour votre classe"
+          emptyIcon={<IconBookCourse size={24} />}
+          items={courses}
+          affiliatedSubjects={classSubjects}
+          onRead={openDocument}
+        />
+        {studentClassInfo && (
+          <CourseProgramPanel
+            mode="student"
+            classes={[studentClassInfo]}
+            classSubjectsMap={{ [studentClassInfo.id]: classSubjects }}
+            programs={coursePrograms}
+            userId={profile.id}
+          />
+        )}
+      </>
     ),
     practice: (
       <StudentResourcesScreen
@@ -345,11 +451,20 @@ export default function StudentApp({ profile }: { profile: Profile }) {
       <ExercisesScreen
         exercises={exercises}
         submittedIds={submittedIds}
+        submissionByExercise={submissionByExercise}
         onSubmit={openSubmit}
+        onViewResult={openResult}
         onRead={openDocument}
       />
     ),
-    submissions: <SubmissionsScreen submissions={submissions} exercises={exercises} />,
+    submissions: (
+      <SubmissionsScreen
+        submissions={submissions}
+        exercises={exercises}
+        onViewResult={openResult}
+        onRefresh={() => void loadStaticResources()}
+      />
+    ),
     announcements: <AnnouncementsScreen announcements={announcements} />,
   };
 
@@ -368,6 +483,11 @@ export default function StudentApp({ profile }: { profile: Profile }) {
   return (
     <AppShell profile={profile} nav={nav} active={active} subPage={subPage} onNavigate={handleNavigate}>
       <div key={active} className="view-stage">
+        {syncError && (
+          <div className="form-error" role="alert" style={{ marginBottom: 14 }}>
+            {syncError}
+          </div>
+        )}
         <Suspense fallback={<div className="view-fallback" aria-busy="true" />}>
           {screens[active] ?? screens.overview}
         </Suspense>
@@ -487,6 +607,15 @@ export default function StudentApp({ profile }: { profile: Profile }) {
         </Suspense>
       )}
 
+      {viewingResult && (
+        <SubmissionResultModal
+          submission={viewingResult.submission}
+          exercise={viewingResult.exercise}
+          onClose={() => setViewingResult(null)}
+          onRead={openDocument}
+        />
+      )}
+
       {readerDoc && (
         <Suspense fallback={null}>
           <DocumentViewer
@@ -500,26 +629,149 @@ export default function StudentApp({ profile }: { profile: Profile }) {
   );
 }
 
+function SubmissionResultModal({
+  submission,
+  exercise,
+  onClose,
+  onRead,
+}: {
+  submission: Submission;
+  exercise: Exercise | null;
+  onClose: () => void;
+  onRead: (path: string, title: string) => void;
+}) {
+  const title = exercise?.title ?? 'Exercice à rendre';
+  const isGraded = submission.status === 'graded';
+
+  return (
+    <Modal title={title} onClose={onClose} wide>
+      <p className="modal-sub">
+        Rendu envoyé le {formatDateTime(submission.created_at)}
+        {exercise ? ` · Échéance : ${formatDate(exercise.due_at)}` : ''}
+      </p>
+
+      {isGraded ? (
+        <div className="quiz-result-hero" style={{ marginBottom: 16 }}>
+          <div className="quiz-result-icon">
+            <Award size={24} />
+          </div>
+          <div>
+            <h2>Devoir corrigé</h2>
+            <p>
+              {typeof submission.grade === 'number'
+                ? 'Votre note finale et le retour de votre professeur sont disponibles ci-dessous.'
+                : 'Votre professeur a validé la correction et laissé une appréciation ci-dessous.'}
+            </p>
+          </div>
+          {typeof submission.grade === 'number' && (
+            <div className="quiz-result-grade">
+              <strong>{submission.grade}</strong>
+              <span>/ 20</span>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="note-box" style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
+          <Clock size={18} style={{ flexShrink: 0, color: 'var(--brand)' }} />
+          <div>
+            <strong>En attente de correction</strong>
+            <div className="muted" style={{ fontSize: 12.5, marginTop: 2 }}>
+              Votre copie a bien été transmise. Votre note et le commentaire apparaîtront ici dès que votre professeur aura corrigé votre devoir.
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isGraded && (
+        <div className="note-box" style={{ marginBottom: 14 }}>
+          <strong>Appréciation du professeur :</strong>
+          <div style={{ marginTop: 6 }}>
+            {submission.feedback ? (
+              <LatexText text={submission.feedback} block />
+            ) : (
+              <span className="muted">Aucun commentaire écrit laissé par le professeur.</span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {exercise?.bareme && exercise.bareme.length > 0 && (
+        <div className="bareme-box" style={{ marginBottom: 14 }}>
+          <strong>Barème de l’exercice ({exercise.total_points ?? 20} pts)</strong>
+          <ul>
+            {exercise.bareme.map((b, i) => (
+              <li key={`${b.label}-${i}`}>
+                <span>{b.label}</span>
+                <strong>{b.max_points} pts</strong>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {submission.note && (
+        <div className="note-box" style={{ marginBottom: 14 }}>
+          <strong>Votre réponse rédigée :</strong>
+          <div style={{ marginTop: 6 }}>
+            <LatexText text={submission.note} block />
+          </div>
+        </div>
+      )}
+
+      {submission.attachment_url && (
+        <>
+          <div className="attach-card-media">
+            <AttachmentPreview path={submission.attachment_url} label={`Copie · ${title}`} />
+          </div>
+          <div className="card-actions" style={{ marginTop: 8 }}>
+            <span />
+            <button
+              type="button"
+              className="btn btn-small"
+              onClick={() => onRead(submission.attachment_url!, `Ma copie · ${title}`)}
+            >
+              <Eye size={13} /> Lire ma copie
+            </button>
+          </div>
+        </>
+      )}
+
+      <div className="modal-actions">
+        <button className="btn btn-primary" type="button" onClick={onClose}>
+          Fermer
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
 function OverviewScreen({
   profile,
   coursesCount,
   practiceCount,
   pending,
-  submissionsCount,
+  submissions,
+  exercises,
   announcements,
   onSubmit,
+  onViewResult,
   onNavigate,
 }: {
   profile: Profile;
   coursesCount: number;
   practiceCount: number;
   pending: Exercise[];
-  submissionsCount: number;
+  submissions: Submission[];
+  exercises: Exercise[];
   announcements: Announcement[];
   onSubmit: (exercise: Exercise) => void;
+  onViewResult: (submission: Submission) => void;
   onNavigate: (id: string) => void;
 }) {
   const firstName = profile.full_name.split(' ')[0] || profile.full_name;
+  const graded = submissions.filter((s) => s.status === 'graded');
+  const titleOf = (id: string): string => exercises.find((item) => item.id === id)?.title ?? 'Exercice à rendre';
+
   return (
     <>
       <PageHeader
@@ -537,7 +789,8 @@ function OverviewScreen({
           { label: 'Cours', value: coursesCount },
           { label: 'Exercices', value: practiceCount },
           { label: 'À rendre', value: pending.length },
-          { label: 'Rendus', value: submissionsCount },
+          { label: 'Rendus', value: submissions.length },
+          { label: 'Corrigés', value: graded.length },
         ]}
       />
 
@@ -567,6 +820,52 @@ function OverviewScreen({
                 <button className="btn btn-small btn-primary" type="button" onClick={() => onSubmit(item)}>
                   Rendre
                 </button>
+              </div>
+            ))
+          )}
+        </section>
+
+        <section className="panel">
+          <div className="panel-head">
+            <h2>Résultats de mes devoirs</h2>
+            {submissions.length > 0 && (
+              <button className="link" type="button" onClick={() => onNavigate('submissions')}>
+                Tout voir
+              </button>
+            )}
+          </div>
+          {graded.length === 0 ? (
+            <EmptyState
+              icon={<IconPaperPlane size={24} />}
+              title="Aucun résultat publié"
+              hint={
+                submissions.length > 0
+                  ? 'Vos rendus sont en attente de correction par votre professeur.'
+                  : 'Rendez un devoir pour consulter votre note et la correction ici.'
+              }
+            />
+          ) : (
+            graded.slice(0, 5).map((item) => (
+              <div className="row" key={item.id}>
+                <div>
+                  <strong>{titleOf(item.exercise_id)}</strong>
+                  <MetaLine
+                    items={[
+                      `Corrigé · rendu le ${formatDate(item.created_at)}`,
+                      item.feedback ? `« ${item.feedback.slice(0, 70)}${item.feedback.length > 70 ? '…' : ''} »` : null,
+                    ]}
+                  />
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {typeof item.grade === 'number' && (
+                    <Badge tone={item.grade >= 14 ? 'green' : item.grade >= 10 ? 'blue' : 'red'}>
+                      {item.grade}/20
+                    </Badge>
+                  )}
+                  <button className="btn btn-small" type="button" onClick={() => onViewResult(item)}>
+                    Voir
+                  </button>
+                </div>
               </div>
             ))
           )}
@@ -607,6 +906,7 @@ function StudentResourcesScreen({
   emptyTitle,
   emptyIcon,
   items,
+  affiliatedSubjects = [],
   onRead,
 }: {
   title: string;
@@ -615,18 +915,19 @@ function StudentResourcesScreen({
   emptyTitle: string;
   emptyIcon: ReactNode;
   items: (CourseItem | PracticeExercise)[];
+  affiliatedSubjects?: string[];
   onRead: (path: string, title: string) => void;
 }) {
   const [queryText, setQueryText] = useState('');
   const [subjectFilter, setSubjectFilter] = useState('all');
 
   const subjects = useMemo(() => {
-    const list = new Set<string>();
+    const list = new Set<string>(affiliatedSubjects);
     for (const item of items) {
       if (item.subject) list.add(item.subject);
     }
     return [...list].sort((a, b) => a.localeCompare(b, 'fr'));
-  }, [items]);
+  }, [items, affiliatedSubjects]);
 
   const filtered = useMemo(() => {
     const q = queryText.trim().toLowerCase();
@@ -711,34 +1012,45 @@ function StudentResourcesScreen({
 function ExercisesScreen({
   exercises,
   submittedIds,
+  submissionByExercise,
   onSubmit,
+  onViewResult,
   onRead,
 }: {
   exercises: Exercise[];
   submittedIds: Set<string>;
+  submissionByExercise: Map<string, Submission>;
   onSubmit: (exercise: Exercise) => void;
+  onViewResult: (submission: Submission) => void;
   onRead: (path: string, title: string) => void;
 }) {
-  const [filter, setFilter] = useState<'all' | 'todo' | 'done'>('all');
+  const [filter, setFilter] = useState<'all' | 'todo' | 'done' | 'graded'>('all');
   const [queryText, setQueryText] = useState('');
 
   const filtered = useMemo(() => {
     const q = queryText.trim().toLowerCase();
     return exercises.filter((item) => {
       const done = submittedIds.has(item.id);
+      const sub = submissionByExercise.get(item.id);
+      const graded = sub?.status === 'graded';
       if (filter === 'todo' && done) return false;
       if (filter === 'done' && !done) return false;
+      if (filter === 'graded' && !graded) return false;
       if (q && !item.title.toLowerCase().includes(q) && !item.instruction.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [exercises, submittedIds, filter, queryText]);
+  }, [exercises, submittedIds, submissionByExercise, filter, queryText]);
 
   const todoCount = exercises.filter((item) => !submittedIds.has(item.id)).length;
   const doneCount = exercises.length - todoCount;
+  const gradedCount = exercises.filter((item) => submissionByExercise.get(item.id)?.status === 'graded').length;
 
   return (
     <>
-      <PageHeader title="Exercices à rendre" />
+      <PageHeader
+        title="Exercices à rendre"
+        subtitle="Déposez vos devoirs et consultez vos notes et corrections dès publication."
+      />
       <div className="toolbar">
         <SearchBar
           value={queryText}
@@ -754,6 +1066,7 @@ function ExercisesScreen({
             { id: 'all', label: 'Tous', count: exercises.length },
             { id: 'todo', label: 'À faire', count: todoCount },
             { id: 'done', label: 'Rendus', count: doneCount },
+            { id: 'graded', label: 'Corrigés', count: gradedCount },
           ]}
         />
       </div>
@@ -763,15 +1076,35 @@ function ExercisesScreen({
       ) : (
         <div className="cards">
           {filtered.map((item) => {
-            const done = submittedIds.has(item.id);
+            const sub = submissionByExercise.get(item.id);
+            const done = Boolean(sub);
+            const graded = sub?.status === 'graded';
             return (
               <article className="card" key={item.id}>
                 <div className="card-top">
-                  <Badge tone={done ? 'green' : 'amber'}>{done ? 'Rendu' : 'À faire'}</Badge>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    {graded ? (
+                      <Badge tone="green">Corrigé</Badge>
+                    ) : done ? (
+                      <Badge tone="blue">Rendu · En attente</Badge>
+                    ) : (
+                      <Badge tone="amber">À faire</Badge>
+                    )}
+                    {graded && typeof sub?.grade === 'number' && (
+                      <Badge tone={sub.grade >= 14 ? 'green' : sub.grade >= 10 ? 'blue' : 'red'}>
+                        {sub.grade}/20
+                      </Badge>
+                    )}
+                  </div>
                   <small>Pour le {formatDate(item.due_at)}</small>
                 </div>
                 <h3>{item.title}</h3>
                 <p><LatexText text={item.instruction} /></p>
+                {graded && sub?.feedback && (
+                  <small className="feedback-line">
+                    Retour : <LatexText text={sub.feedback.slice(0, 140) + (sub.feedback.length > 140 ? '…' : '')} />
+                  </small>
+                )}
                 {item.bareme && item.bareme.length > 0 && (
                   <div className="bareme-compact">
                     <strong>Barème :</strong> {item.bareme.map((b) => `${b.label} (${b.max_points} pt)`).join(' · ')}
@@ -782,20 +1115,26 @@ function ExercisesScreen({
                     <AttachmentPreview path={item.attachment_url} label={item.title} />
                   </div>
                 )}
-                {(item.attachment_url || !done) && (
-                  <div className="card-actions">
-                    {item.attachment_url ? (
-                      <button className="link" type="button" onClick={() => onRead(item.attachment_url!, item.title)}>
-                        Lire le sujet <Eye size={13} />
-                      </button>
-                    ) : <span />}
-                    {!done && (
-                      <button className="btn btn-primary btn-small" type="button" onClick={() => onSubmit(item)}>
-                        Rendre
-                      </button>
-                    )}
-                  </div>
-                )}
+                <div className="card-actions">
+                  {item.attachment_url ? (
+                    <button className="link" type="button" onClick={() => onRead(item.attachment_url!, item.title)}>
+                      Lire le sujet <Eye size={13} />
+                    </button>
+                  ) : <span />}
+                  {sub ? (
+                    <button
+                      className={graded ? 'btn btn-primary btn-small' : 'btn btn-small'}
+                      type="button"
+                      onClick={() => onViewResult(sub)}
+                    >
+                      {graded ? 'Voir le résultat' : 'Voir mon rendu'}
+                    </button>
+                  ) : (
+                    <button className="btn btn-primary btn-small" type="button" onClick={() => onSubmit(item)}>
+                      Rendre
+                    </button>
+                  )}
+                </div>
               </article>
             );
           })}
@@ -805,7 +1144,17 @@ function ExercisesScreen({
   );
 }
 
-function SubmissionsScreen({ submissions, exercises }: { submissions: Submission[]; exercises: Exercise[] }) {
+function SubmissionsScreen({
+  submissions,
+  exercises,
+  onViewResult,
+  onRefresh,
+}: {
+  submissions: Submission[];
+  exercises: Exercise[];
+  onViewResult: (submission: Submission) => void;
+  onRefresh: () => void;
+}) {
   const [filter, setFilter] = useState<'all' | 'pending' | 'graded'>('all');
   const titleOf = (id: string): string => exercises.find((item) => item.id === id)?.title ?? 'Exercice à rendre';
 
@@ -815,9 +1164,20 @@ function SubmissionsScreen({ submissions, exercises }: { submissions: Submission
     return true;
   });
 
+  const gradedCount = submissions.filter((s) => s.status === 'graded').length;
+  const pendingCount = submissions.length - gradedCount;
+
   return (
     <>
-      <PageHeader title="Mes rendus" />
+      <PageHeader
+        title="Mes rendus"
+        subtitle="Retrouvez vos copies déposées, vos notes sur 20 et les appréciations de vos professeurs."
+        action={
+          <button className="btn btn-small" type="button" onClick={onRefresh}>
+            <RefreshCw size={13} /> Actualiser
+          </button>
+        }
+      />
       <div className="toolbar">
         <FilterTabs
           label="Filtrer les rendus"
@@ -825,14 +1185,22 @@ function SubmissionsScreen({ submissions, exercises }: { submissions: Submission
           onChange={setFilter}
           options={[
             { id: 'all', label: 'Tous', count: submissions.length },
-            { id: 'pending', label: 'En attente', count: submissions.filter((s) => s.status === 'submitted').length },
-            { id: 'graded', label: 'Traités', count: submissions.filter((s) => s.status === 'graded').length },
+            { id: 'graded', label: 'Corrigés', count: gradedCount },
+            { id: 'pending', label: 'En attente', count: pendingCount },
           ]}
         />
       </div>
 
       {filtered.length === 0 ? (
-        <EmptyState icon={<IconPaperPlane size={24} />} title="Aucun rendu" />
+        <EmptyState
+          icon={<IconPaperPlane size={24} />}
+          title={filter === 'graded' ? 'Aucun devoir corrigé pour le moment' : 'Aucun rendu'}
+          hint={
+            filter === 'graded' && pendingCount > 0
+              ? 'Vos copies envoyées sont en attente de correction par votre professeur.'
+              : undefined
+          }
+        />
       ) : (
         <div className="panel">
           {filtered.map((item) => (
@@ -856,13 +1224,22 @@ function SubmissionsScreen({ submissions, exercises }: { submissions: Submission
                   </div>
                 )}
               </div>
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
-                {item.status === 'graded' && typeof item.grade === 'number' && (
-                  <Badge tone={item.grade >= 14 ? 'green' : item.grade >= 10 ? 'blue' : 'red'}>
-                    {item.grade}/20
-                  </Badge>
-                )}
-                {item.status === 'graded' ? <Badge tone="green">Traité</Badge> : <Badge tone="blue">En attente</Badge>}
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, flexShrink: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                  {item.status === 'graded' && typeof item.grade === 'number' && (
+                    <Badge tone={item.grade >= 14 ? 'green' : item.grade >= 10 ? 'blue' : 'red'}>
+                      {item.grade}/20
+                    </Badge>
+                  )}
+                  {item.status === 'graded' ? <Badge tone="green">Corrigé</Badge> : <Badge tone="blue">En attente</Badge>}
+                </div>
+                <button
+                  type="button"
+                  className={item.status === 'graded' ? 'btn btn-primary btn-small' : 'btn btn-small'}
+                  onClick={() => onViewResult(item)}
+                >
+                  {item.status === 'graded' ? 'Voir le résultat' : 'Détails'}
+                </button>
               </div>
             </div>
           ))}

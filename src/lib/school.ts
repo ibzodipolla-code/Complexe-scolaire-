@@ -15,7 +15,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, FIRESTORE_EPOCH, getActiveUserId, handleFirestoreError, OperationType, timestampToIso } from '@/lib/firebase';
-import type { ClassInfo, Profile, Subject } from '@/types';
+import type { ClassInfo, CourseProgram, Profile, ProgramItem, Subject } from '@/types';
 
 /* ---------- Types du domaine ---------- */
 
@@ -400,8 +400,26 @@ export async function createSubjectInDb(name: string): Promise<Subject> {
   return { id: finalId, name: cleanName };
 }
 
-export async function createClassInDb(name: string, level: number): Promise<ClassInfo> {
+export function inferClassSortLevel(name: string): number {
+  const n = name
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (/^(6\b|6e|6eme|sixieme)/.test(n)) return 6;
+  if (/^(5\b|5e|5eme|cinquieme)/.test(n)) return 5;
+  if (/^(4\b|4e|4eme|quatrieme)/.test(n)) return 4;
+  if (/^(3\b|3e|3eme|troisieme)/.test(n)) return 3;
+  if (/^(2nd|2nde|seconde)/.test(n)) return 2;
+  if (/^(1re|1ere|premiere)/.test(n)) return 1;
+  return 0;
+}
+
+export async function createClassInDb(name: string, level?: number): Promise<ClassInfo> {
   const cleanName = name.trim().replace(/\s+/g, ' ');
+  const resolvedLevel = typeof level === 'number' && Number.isFinite(level) && level >= 0
+    ? level
+    : inferClassSortLevel(cleanName);
   const existingSnap = await getDocs(query(collection(db, 'classes'), where('level', '>=', 0), limit(50)));
   const duplicate = existingSnap.docs.find(
     (d) => String(d.data().name ?? '').trim().toLowerCase() === cleanName.toLowerCase(),
@@ -422,20 +440,40 @@ export async function createClassInDb(name: string, level: number): Promise<Clas
   const finalId = existing.exists() ? `${id}-${Date.now().toString().slice(-4)}` : id;
   await setDoc(doc(db, 'classes', finalId), {
     name: cleanName,
-    level,
+    level: resolvedLevel,
     created_at: serverTimestamp(),
   });
-  return { id: finalId, name: cleanName, level };
+  return { id: finalId, name: cleanName, level: resolvedLevel };
 }
 
 export async function deleteClassFromDb(classId: string): Promise<void> {
-  const [assignSnap, studentsSnap] = await Promise.all([
-    getDocs(query(collection(db, 'teacher_class_assignments'), where('class_id', '==', classId), limit(100))),
-    getDocs(query(collection(db, 'profiles'), where('role', '==', 'student'), limit(250))),
-  ]);
+  const studentsSnap = await getDocs(
+    query(collection(db, 'profiles'), where('role', '==', 'student'), limit(250)),
+  );
+  const assignRefs = [];
+  try {
+    const assignSnap = await getDocs(
+      query(collection(db, 'teacher_class_assignments'), where('class_id', '==', classId), limit(100)),
+    );
+    for (const d of assignSnap.docs) assignRefs.push(d.ref);
+  } catch {
+    const teachersSnap = await getDocs(
+      query(collection(db, 'profiles'), where('role', '==', 'teacher'), limit(200)),
+    );
+    const teacherIds = teachersSnap.docs.map((d) => d.id);
+    for (let i = 0; i < teacherIds.length; i += 10) {
+      const chunk = teacherIds.slice(i, i + 10);
+      const chunkSnap = await getDocs(
+        query(collection(db, 'teacher_class_assignments'), where('teacher_id', 'in', chunk), limit(100)),
+      );
+      for (const d of chunkSnap.docs) {
+        if (d.data().class_id === classId) assignRefs.push(d.ref);
+      }
+    }
+  }
   const batch = writeBatch(db);
-  for (const d of assignSnap.docs) {
-    batch.delete(d.ref);
+  for (const ref of assignRefs) {
+    batch.delete(ref);
   }
   for (const s of studentsSnap.docs) {
     if (s.data().class_id === classId) {
@@ -444,4 +482,181 @@ export async function deleteClassFromDb(classId: string): Promise<void> {
   }
   batch.delete(doc(db, 'classes', classId));
   await batch.commit();
+  await deleteDoc(doc(db, 'class_subjects', classId)).catch(() => undefined);
+}
+
+export async function deleteSubjectInDb(subjectId: string, subjectName?: string): Promise<void> {
+  await deleteDoc(doc(db, 'subjects', subjectId));
+  if (!subjectName) return;
+  try {
+    const classSubSnap = await getDocs(
+      query(collection(db, 'class_subjects'), where('class_id', '>=', ''), limit(100)),
+    );
+    const updates = classSubSnap.docs
+      .filter((d) => {
+        const list = Array.isArray(d.data().subjects) ? d.data().subjects : [];
+        return list.includes(subjectName);
+      })
+      .map((d) => {
+        const next = (d.data().subjects as unknown[])
+          .map((s) => String(s ?? '').trim())
+          .filter((s) => s && s !== subjectName);
+        return setDoc(d.ref, {
+          class_id: String(d.data().class_id ?? d.id),
+          subjects: next,
+          updated_at: serverTimestamp(),
+        });
+      });
+    if (updates.length > 0) await Promise.all(updates);
+  } catch {
+    /* Non-blocking cleanup if no class_subjects matched */
+  }
+}
+
+export async function fetchAllClassSubjects(): Promise<Record<string, string[]>> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'class_subjects'), where('class_id', '>=', ''), limit(100)),
+    );
+    const map: Record<string, string[]> = {};
+    for (const d of snap.docs) {
+      const data = d.data();
+      const cid = String(data.class_id ?? d.id);
+      const list = Array.isArray(data.subjects)
+        ? data.subjects.map((s) => String(s ?? '').trim()).filter(Boolean)
+        : [];
+      map[cid] = [...new Set(list)].sort((a, b) => a.localeCompare(b, 'fr'));
+    }
+    return map;
+  } catch {
+    return {};
+  }
+}
+
+export async function fetchClassSubjects(classId: string): Promise<string[]> {
+  if (!classId) return [];
+  try {
+    const snap = await getDoc(doc(db, 'class_subjects', classId));
+    if (!snap.exists()) return [];
+    const data = snap.data();
+    const list = Array.isArray(data.subjects)
+      ? data.subjects.map((s) => String(s ?? '').trim()).filter(Boolean)
+      : [];
+    return [...new Set(list)].sort((a, b) => a.localeCompare(b, 'fr'));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveClassSubjects(classId: string, subjects: string[]): Promise<string[]> {
+  const cleaned = [...new Set(subjects.map((s) => s.trim().replace(/\s+/g, ' ')).filter(Boolean))]
+    .slice(0, 40)
+    .sort((a, b) => a.localeCompare(b, 'fr'));
+  await setDoc(doc(db, 'class_subjects', classId), {
+    class_id: classId,
+    subjects: cleaned,
+    updated_at: serverTimestamp(),
+  });
+  return cleaned;
+}
+
+function slugPart(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+export function courseProgramDocId(classId: string, subject: string): string {
+  const subj = slugPart(subject) || 'matiere';
+  const cid = slugPart(classId) || 'classe';
+  return `${cid}__${subj}`.slice(0, 120);
+}
+
+function mapCourseProgramDoc(id: string, data: Record<string, unknown>): CourseProgram {
+  const rawItems = Array.isArray(data.items) ? data.items : [];
+  const items: ProgramItem[] = rawItems
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+    .map((entry, idx) => ({
+      id: String(entry.id ?? `ch-${idx + 1}`),
+      title: String(entry.title ?? '').trim(),
+      notes: typeof entry.notes === 'string' && entry.notes.trim() ? entry.notes.trim() : null,
+      done: entry.done === true,
+    }))
+    .filter((item) => item.title.length > 0);
+  return {
+    id,
+    class_id: String(data.class_id ?? ''),
+    subject: String(data.subject ?? ''),
+    items,
+    updated_by: String(data.updated_by ?? ''),
+    updated_at: timestampToIso(data.updated_at),
+  };
+}
+
+export async function fetchCourseProgramsForClasses(classIds: string[] | null): Promise<CourseProgram[]> {
+  try {
+    if (classIds && classIds.length === 0) return [];
+    const results: CourseProgram[] = [];
+    if (classIds) {
+      for (let i = 0; i < classIds.length; i += 10) {
+        const chunk = classIds.slice(i, i + 10);
+        const snap = await getDocs(
+          query(collection(db, 'course_programs'), where('class_id', 'in', chunk), limit(200)),
+        );
+        for (const d of snap.docs) {
+          results.push(mapCourseProgramDoc(d.id, d.data()));
+        }
+      }
+    } else {
+      const snap = await getDocs(
+        query(collection(db, 'course_programs'), where('class_id', '>=', ''), limit(200)),
+      );
+      for (const d of snap.docs) {
+        results.push(mapCourseProgramDoc(d.id, d.data()));
+      }
+    }
+    return results.sort((a, b) => a.subject.localeCompare(b.subject, 'fr'));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveCourseProgram(params: {
+  classId: string;
+  subject: string;
+  items: ProgramItem[];
+  updatedBy: string;
+}): Promise<CourseProgram> {
+  const cleanSubject = params.subject.trim().replace(/\s+/g, ' ').slice(0, 80);
+  const docId = courseProgramDocId(params.classId, cleanSubject);
+  const cleanItems = params.items
+    .map((item, idx) => ({
+      id: item.id || `ch-${idx + 1}`,
+      title: item.title.trim().slice(0, 200),
+      notes: item.notes?.trim() ? item.notes.trim().slice(0, 600) : null,
+      done: Boolean(item.done),
+    }))
+    .filter((item) => item.title.length > 0)
+    .slice(0, 80);
+
+  await setDoc(doc(db, 'course_programs', docId), {
+    class_id: params.classId,
+    subject: cleanSubject,
+    items: cleanItems,
+    updated_by: params.updatedBy,
+    updated_at: serverTimestamp(),
+  });
+
+  return {
+    id: docId,
+    class_id: params.classId,
+    subject: cleanSubject,
+    items: cleanItems,
+    updated_by: params.updatedBy,
+    updated_at: new Date().toISOString(),
+  };
 }

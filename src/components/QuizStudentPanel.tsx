@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   collection,
   doc,
   getDoc,
-  getDocs,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -13,7 +13,7 @@ import {
 import { ArrowLeft, ArrowRight, CheckCircle2, Trophy, XCircle } from 'lucide-react';
 import { LatexText } from '@/components/LatexText';
 import { EmptyState, FilterTabs, KpiStrip, MetaLine, PageHeader } from '@/components/ui';
-import { db, handleFirestoreError, OperationType, timestampToIso } from '@/lib/firebase';
+import { db, timestampToIso } from '@/lib/firebase';
 import { gradeQuizAttempt } from '@/lib/quizGrading';
 import { IconQuiz } from '@/icons';
 import {
@@ -39,68 +39,97 @@ export function QuizStudentPanel({ profile }: { profile: Profile }) {
   const [error, setError] = useState<string | null>(null);
   const [viewResult, setViewResult] = useState<QuizAttempt | null>(null);
 
-  const loadData = useCallback(async () => {
+  useEffect(() => {
     if (!profile.class_id) {
       setLoading(false);
       return;
     }
-    try {
-      const [quizSnap, attemptSnap] = await Promise.all([
-        getDocs(query(collection(db, 'quizzes'), where('class_id', '==', profile.class_id), limit(100))),
-        getDocs(query(collection(db, 'quiz_attempts'), where('student_id', '==', profile.id), limit(100))),
-      ]);
 
-      const published = quizSnap.docs
-        .map((d) => {
+    let cancelled = false;
+    let quizReady = false;
+    let attemptReady = false;
+    const markReady = (): void => {
+      if (!cancelled && quizReady && attemptReady) {
+        setLoading(false);
+      }
+    };
+
+    const unsubQuizzes = onSnapshot(
+      query(collection(db, 'quizzes'), where('class_id', '==', profile.class_id), limit(100)),
+      (quizSnap) => {
+        if (cancelled) return;
+        const published = quizSnap.docs
+          .map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              class_id: String(data.class_id ?? ''),
+              teacher_id: String(data.teacher_id ?? ''),
+              subject: (data.subject as string | null) ?? null,
+              title: String(data.title ?? ''),
+              description: (data.description as string | null) ?? null,
+              status: (data.status === 'published' ? 'published' : 'draft') as Quiz['status'],
+              total_points: Number(data.total_points ?? 0),
+              source_names: Array.isArray(data.source_names) ? data.source_names.map(String) : [],
+              questions: Array.isArray(data.questions) ? (data.questions as Quiz['questions']) : [],
+              created_at: timestampToIso(data.created_at),
+            };
+          })
+          .filter((q) => q.status === 'published')
+          .sort((a, b) => b.created_at.localeCompare(a.created_at));
+        setQuizzes(published);
+        quizReady = true;
+        markReady();
+      },
+      (err) => {
+        if (cancelled) return;
+        console.error('Firestore Error: student quizzes listener', err);
+        quizReady = true;
+        markReady();
+      },
+    );
+
+    const unsubAttempts = onSnapshot(
+      query(collection(db, 'quiz_attempts'), where('student_id', '==', profile.id), limit(100)),
+      (attemptSnap) => {
+        if (cancelled) return;
+        const attMap: Record<string, QuizAttempt> = {};
+        for (const d of attemptSnap.docs) {
           const data = d.data();
-          return {
+          const item: QuizAttempt = {
             id: d.id,
+            quiz_id: String(data.quiz_id ?? ''),
             class_id: String(data.class_id ?? ''),
-            teacher_id: String(data.teacher_id ?? ''),
-            subject: (data.subject as string | null) ?? null,
-            title: String(data.title ?? ''),
-            description: (data.description as string | null) ?? null,
-            status: (data.status === 'published' ? 'published' : 'draft') as Quiz['status'],
+            student_id: String(data.student_id ?? ''),
+            student_name: (data.student_name as string | null) ?? null,
+            score: Number(data.score ?? 0),
             total_points: Number(data.total_points ?? 0),
-            source_names: Array.isArray(data.source_names) ? data.source_names.map(String) : [],
-            questions: Array.isArray(data.questions) ? (data.questions as Quiz['questions']) : [],
+            grade_on_20: Number(data.grade_on_20 ?? 0),
+            correct_count: Number(data.correct_count ?? 0),
+            question_count: Number(data.question_count ?? 0),
+            details: Array.isArray(data.details) ? (data.details as QuizAttempt['details']) : [],
             created_at: timestampToIso(data.created_at),
           };
-        })
-        .filter((q) => q.status === 'published')
-        .sort((a, b) => b.created_at.localeCompare(a.created_at));
-      setQuizzes(published);
+          attMap[item.quiz_id] = item;
+        }
+        setAttemptsByQuiz(attMap);
+        attemptReady = true;
+        markReady();
+      },
+      (err) => {
+        if (cancelled) return;
+        console.error('Firestore Error: student quiz_attempts listener', err);
+        attemptReady = true;
+        markReady();
+      },
+    );
 
-      const attMap: Record<string, QuizAttempt> = {};
-      for (const d of attemptSnap.docs) {
-        const data = d.data();
-        const item: QuizAttempt = {
-          id: d.id,
-          quiz_id: String(data.quiz_id ?? ''),
-          class_id: String(data.class_id ?? ''),
-          student_id: String(data.student_id ?? ''),
-          student_name: (data.student_name as string | null) ?? null,
-          score: Number(data.score ?? 0),
-          total_points: Number(data.total_points ?? 0),
-          grade_on_20: Number(data.grade_on_20 ?? 0),
-          correct_count: Number(data.correct_count ?? 0),
-          question_count: Number(data.question_count ?? 0),
-          details: Array.isArray(data.details) ? (data.details as QuizAttempt['details']) : [],
-          created_at: timestampToIso(data.created_at),
-        };
-        attMap[item.quiz_id] = item;
-      }
-      setAttemptsByQuiz(attMap);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'quizzes');
-    } finally {
-      setLoading(false);
-    }
+    return () => {
+      cancelled = true;
+      unsubQuizzes();
+      unsubAttempts();
+    };
   }, [profile.class_id, profile.id]);
-
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
 
   const startQuiz = (quiz: Quiz): void => {
     setError(null);
@@ -325,27 +354,6 @@ export function QuizStudentPanel({ profile }: { profile: Profile }) {
               />
             </div>
 
-            <nav className="qz-runner-nav" aria-label="Navigation des questions">
-              {activeQuiz.questions.map((q, idx) => {
-                const answered = typeof answers[q.id] === 'number';
-                const current = idx === safeIdx;
-                return (
-                  <button
-                    key={q.id}
-                    type="button"
-                    aria-current={current ? 'step' : undefined}
-                    className={`qz-runner-dot${current ? ' is-current' : answered ? ' is-answered' : ''}`}
-                    onClick={() => {
-                      setCurrentIdx(idx);
-                      setError(null);
-                    }}
-                  >
-                    {idx + 1}
-                  </button>
-                );
-              })}
-            </nav>
-
             {currentQ && (
               <article key={currentQ.id} className="qz-runner-card qz-step-panel">
                 <div className="quiz-question-head">
@@ -404,7 +412,10 @@ export function QuizStudentPanel({ profile }: { profile: Profile }) {
             type="button"
             className="btn"
             disabled={safeIdx === 0 || submitting}
-            onClick={() => setCurrentIdx(Math.max(0, safeIdx - 1))}
+            onClick={() => {
+              setError(null);
+              setCurrentIdx(Math.max(0, safeIdx - 1));
+            }}
           >
             <ArrowLeft size={15} /> Précédente
           </button>
@@ -414,7 +425,14 @@ export function QuizStudentPanel({ profile }: { profile: Profile }) {
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => setCurrentIdx(Math.min(totalCount - 1, safeIdx + 1))}
+                onClick={() => {
+                  if (!currentQ || typeof answers[currentQ.id] !== 'number') {
+                    setError('Répondez à cette question avant de passer à la suivante.');
+                    return;
+                  }
+                  setError(null);
+                  setCurrentIdx(Math.min(totalCount - 1, safeIdx + 1));
+                }}
               >
                 Suivante <ArrowRight size={15} />
               </button>
@@ -422,14 +440,14 @@ export function QuizStudentPanel({ profile }: { profile: Profile }) {
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={submitting}
+                disabled={submitting || !allAnswered}
                 onClick={() => void submitQuiz()}
               >
                 {submitting
                   ? 'Correction en cours…'
                   : allAnswered
                     ? 'Terminer et voir ma note'
-                    : `${totalCount - answeredCount} question(s) restante(s)`}
+                    : 'Choisissez une réponse'}
               </button>
             )}
           </div>

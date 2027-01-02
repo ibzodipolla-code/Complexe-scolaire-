@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChevronLeft,
   ChevronRight,
@@ -257,7 +258,7 @@ export function DocumentViewer({
   const drivePreviewUrl = resolvedUrl ? getGoogleDrivePreviewUrl(resolvedUrl) : null;
   const isData = Boolean(resolvedUrl && resolvedUrl.startsWith('data:'));
 
-  return (
+  return createPortal(
     <div className="backdrop doc-reader-backdrop" role="presentation" onMouseDown={onClose}>
       <div
         className={`doc-reader${fullscreen ? ' is-fullscreen' : ''}`}
@@ -415,6 +416,7 @@ export function DocumentViewer({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

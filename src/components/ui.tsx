@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Search, X } from 'lucide-react';
 
 export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
@@ -134,7 +135,7 @@ export function Modal({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  return (
+  return createPortal(
     <div className="backdrop" role="presentation" onMouseDown={onClose}>
       <div
         className={wide ? 'modal modal-wide' : 'modal'}
@@ -151,7 +152,8 @@ export function Modal({
         </div>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -198,7 +200,7 @@ export function ConfirmDialog({
   }, [open, busy, onClose]);
 
   if (!open) return null;
-  return (
+  return createPortal(
     <div className="backdrop" role="presentation" onMouseDown={() => { if (!busy) onClose(); }}>
       <div
         className="modal confirm-modal"
@@ -223,6 +225,7 @@ export function ConfirmDialog({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

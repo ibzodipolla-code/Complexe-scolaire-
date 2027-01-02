@@ -1,7 +1,9 @@
+import '@/index.css';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
-import { addDoc, collection, deleteDoc, doc, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
-import { BookOpen, CheckCircle2, Download, FileSearch, Plus, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
+import { addDoc, collection, deleteDoc, doc, getDocs, limit, onSnapshot, orderBy, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
+import { BookOpen, Check, CheckCircle2, Download, FileSearch, Plus, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
 import AppShell, { type NavEntry } from '@/AppShell';
+import { CourseProgramPanel } from '@/components/CourseProgramPanel';
 import UserAvatar from '@/components/UserAvatar';
 import { AiVerdictBadge } from '@/components/AiVerdictBadge';
 import { AttachmentPreview } from '@/components/AttachmentPreview';
@@ -20,7 +22,15 @@ import { analyzeSubmissionText, computeCohortMatches, type CohortMatch, type Det
 import { downloadClassRosterPdf } from '@/lib/classPdf';
 import { db, FIRESTORE_EPOCH, handleFirestoreError, OperationType, timestampToIso } from '@/lib/firebase';
 import { removeSchoolFile, uploadSchoolFile, type SchoolFileCategory } from '@/lib/storage';
-import { fetchProfilesOfStudents, fetchTeacherAssignmentDetails, subscribeClasses } from '@/lib/school';
+import {
+  courseProgramDocId,
+  fetchAllClassSubjects,
+  fetchCourseProgramsForClasses,
+  fetchProfilesOfStudents,
+  fetchSubjects,
+  fetchTeacherAssignmentDetails,
+  subscribeClasses,
+} from '@/lib/school';
 import { extractTextFromStoredAttachment } from '@/lib/submissionText';
 import {
   formatDate,
@@ -31,12 +41,16 @@ import {
   type Announcement,
   type BaremeItem,
   type ClassInfo,
+  type ClassSubjectsMap,
   type CourseItem,
+  type CourseProgram,
   type EvaluationItem,
   type EvaluationType,
   type Exercise,
   type PracticeExercise,
   type Profile,
+  type ProgramItem,
+  type Subject,
   type Submission,
 } from '@/types';
 import {
@@ -76,6 +90,57 @@ const EVALUATION_LABELS: Record<EvaluationType, string> = {
 
 type StudentsMap = Record<string, Profile>;
 
+function mapSubmissionDoc(id: string, data: Record<string, unknown>): Submission {
+  const rawVerdict = data.ai_verdict;
+  const aiVerdict: Submission['ai_verdict'] =
+    rawVerdict === 'human' || rawVerdict === 'suspect' || rawVerdict === 'ai' || rawVerdict === 'insufficient'
+      ? rawVerdict
+      : null;
+  const rawConf = data.ai_confidence;
+  const aiConfidence: Submission['ai_confidence'] =
+    rawConf === 'low' || rawConf === 'moderate' || rawConf === 'high' ? rawConf : null;
+  const aiCriteria: AiCriterionScore[] = Array.isArray(data.ai_criteria)
+    ? data.ai_criteria
+        .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+        .map((c) => ({
+          label: String(c.label ?? ''),
+          score: Number(c.score ?? 0),
+          max_points: Number(c.max_points ?? 0),
+          comment: String(c.comment ?? ''),
+        }))
+    : [];
+  const aiForensicSignals: AiForensicSignal[] = Array.isArray(data.ai_forensic_signals)
+    ? data.ai_forensic_signals
+        .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+        .map((s) => ({
+          label: String(s.label ?? ''),
+          indicator: s.indicator === 'ai' || s.indicator === 'mixed' ? s.indicator : 'human',
+          detail: String(s.detail ?? ''),
+        }))
+    : [];
+  return {
+    id,
+    exercise_id: String(data.exercise_id ?? ''),
+    student_id: String(data.student_id ?? ''),
+    note: (data.note as string | null) ?? null,
+    attachment_url: (data.attachment_url as string | null) ?? null,
+    status: (data.status === 'graded' ? 'graded' : 'submitted') as Submission['status'],
+    grade: typeof data.grade === 'number' ? data.grade : null,
+    feedback: (data.feedback as string | null) ?? null,
+    ai_score: typeof data.ai_score === 'number' ? data.ai_score : null,
+    ai_verdict: aiVerdict,
+    ai_confidence: aiConfidence,
+    ai_reasons: Array.isArray(data.ai_reasons) ? data.ai_reasons.map((r) => String(r)) : undefined,
+    ai_suggested_grade: typeof data.ai_suggested_grade === 'number' ? data.ai_suggested_grade : null,
+    ai_feedback: (data.ai_feedback as string | null) ?? null,
+    ai_criteria: aiCriteria.length > 0 ? aiCriteria : undefined,
+    ai_forensic_signals: aiForensicSignals.length > 0 ? aiForensicSignals : undefined,
+    ai_handwriting_note: (data.ai_handwriting_note as string | null) ?? null,
+    ai_analyzed_at: (data.ai_analyzed_at as string | null) ?? null,
+    created_at: timestampToIso(data.created_at),
+  };
+}
+
 export default function TeacherApp({ profile }: { profile: Profile }) {
   const [active, setActive] = useState('overview');
   const [subPage, setSubPage] = useState<string | null>(null);
@@ -87,6 +152,9 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
   };
   const [classes, setClasses] = useState<ClassInfo[]>([]);
   const [myClassIds, setMyClassIds] = useState<string[]>([]);
+  const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [classSubjectsMap, setClassSubjectsMap] = useState<ClassSubjectsMap>({});
+  const [coursePrograms, setCoursePrograms] = useState<CourseProgram[]>([]);
   const [students, setStudents] = useState<Profile[]>([]);
   const [courses, setCourses] = useState<CourseItem[]>([]);
   const [practiceExercises, setPracticeExercises] = useState<PracticeExercise[]>([]);
@@ -96,6 +164,7 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [loading, setLoading] = useState(true);
   const [showCourseForm, setShowCourseForm] = useState(false);
+  const [coursePrefill, setCoursePrefill] = useState<{ classIds: string[]; subject: string; title: string } | null>(null);
   const [showPracticeForm, setShowPracticeForm] = useState(false);
   const [showExerciseForm, setShowExerciseForm] = useState(false);
   const [showEvaluationForm, setShowEvaluationForm] = useState(false);
@@ -105,9 +174,11 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
 
   const loadAll = useCallback(async (): Promise<void> => {
     try {
-      const [clsSnap, myAssignments, crsSnap, pracSnap, exSnap, evalSnap, sbsSnap, annSnap] = await Promise.all([
+      const [clsSnap, myAssignments, subjList, clsSubjMap, crsSnap, pracSnap, exSnap, evalSnap, sbsSnap, annSnap] = await Promise.all([
         getDocs(query(collection(db, 'classes'), where('level', '>=', 0), limit(50))),
         fetchTeacherAssignmentDetails(profile.id),
+        fetchSubjects().catch(() => [] as Subject[]),
+        fetchAllClassSubjects(),
         getDocs(query(collection(db, 'courses'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(100))),
         getDocs(query(collection(db, 'practice_exercises'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(100))),
         getDocs(query(collection(db, 'exercises'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(100))),
@@ -125,9 +196,15 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
           }))
           .sort((a, b) => b.level - a.level || a.name.localeCompare(b.name, 'fr')),
       );
+      setSubjects(subjList);
+      setClassSubjectsMap(clsSubjMap);
       const myIds = [...new Set(myAssignments.map((item) => item.class_id))];
       setMyClassIds(myIds);
-      const rawStudents = myIds.length > 0 ? await fetchProfilesOfStudents(myIds) : [];
+      const [rawStudents, loadedPrograms] = await Promise.all([
+        myIds.length > 0 ? fetchProfilesOfStudents(myIds) : Promise.resolve([] as Profile[]),
+        fetchCourseProgramsForClasses(myIds.length > 0 ? myIds : null),
+      ]);
+      setCoursePrograms(loadedPrograms);
       const tracksByClass = new Map<string, { ecole: boolean; renforcement: boolean; legacy: boolean }>();
       for (const item of myAssignments) {
         const entry = tracksByClass.get(item.class_id) ?? { ecole: false, renforcement: false, legacy: false };
@@ -228,57 +305,7 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
       );
 
       setSubmissions(
-        sbsSnap.docs.map((d) => {
-          const data = d.data();
-          const rawVerdict = data.ai_verdict;
-          const aiVerdict: Submission['ai_verdict'] =
-            rawVerdict === 'human' || rawVerdict === 'suspect' || rawVerdict === 'ai' || rawVerdict === 'insufficient'
-              ? rawVerdict
-              : null;
-          const rawConf = data.ai_confidence;
-          const aiConfidence: Submission['ai_confidence'] =
-            rawConf === 'low' || rawConf === 'moderate' || rawConf === 'high' ? rawConf : null;
-          const aiCriteria: AiCriterionScore[] = Array.isArray(data.ai_criteria)
-            ? data.ai_criteria
-                .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
-                .map((c) => ({
-                  label: String(c.label ?? ''),
-                  score: Number(c.score ?? 0),
-                  max_points: Number(c.max_points ?? 0),
-                  comment: String(c.comment ?? ''),
-                }))
-            : [];
-          const aiForensicSignals: AiForensicSignal[] = Array.isArray(data.ai_forensic_signals)
-            ? data.ai_forensic_signals
-                .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
-                .map((s) => ({
-                  label: String(s.label ?? ''),
-                  indicator: s.indicator === 'ai' || s.indicator === 'mixed' ? s.indicator : 'human',
-                  detail: String(s.detail ?? ''),
-                }))
-            : [];
-          return {
-            id: d.id,
-            exercise_id: String(data.exercise_id ?? ''),
-            student_id: String(data.student_id ?? ''),
-            note: (data.note as string | null) ?? null,
-            attachment_url: (data.attachment_url as string | null) ?? null,
-            status: (data.status === 'graded' ? 'graded' : 'submitted') as Submission['status'],
-            grade: typeof data.grade === 'number' ? data.grade : null,
-            feedback: (data.feedback as string | null) ?? null,
-            ai_score: typeof data.ai_score === 'number' ? data.ai_score : null,
-            ai_verdict: aiVerdict,
-            ai_confidence: aiConfidence,
-            ai_reasons: Array.isArray(data.ai_reasons) ? data.ai_reasons.map((r) => String(r)) : undefined,
-            ai_suggested_grade: typeof data.ai_suggested_grade === 'number' ? data.ai_suggested_grade : null,
-            ai_feedback: (data.ai_feedback as string | null) ?? null,
-            ai_criteria: aiCriteria.length > 0 ? aiCriteria : undefined,
-            ai_forensic_signals: aiForensicSignals.length > 0 ? aiForensicSignals : undefined,
-            ai_handwriting_note: (data.ai_handwriting_note as string | null) ?? null,
-            ai_analyzed_at: (data.ai_analyzed_at as string | null) ?? null,
-            created_at: timestampToIso(data.created_at),
-          };
-        }),
+        sbsSnap.docs.map((d) => mapSubmissionDoc(d.id, d.data())),
       );
 
       setAnnouncements(
@@ -302,9 +329,22 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
 
   useEffect(() => {
     void loadAll();
-    return subscribeClasses((nextClasses) => {
+    const unsubClasses = subscribeClasses((nextClasses) => {
       setClasses(nextClasses);
     });
+    const unsubSubmissions = onSnapshot(
+      query(collection(db, 'submissions'), where('created_at', '>=', FIRESTORE_EPOCH), orderBy('created_at', 'desc'), limit(150)),
+      (snap) => {
+        setSubmissions(snap.docs.map((d) => mapSubmissionDoc(d.id, d.data())));
+      },
+      (error) => {
+        console.error('Firestore Error: teacher submissions listener', error);
+      },
+    );
+    return () => {
+      unsubClasses();
+      unsubSubmissions();
+    };
   }, [loadAll]);
 
   if (loading) return <div className="boot">Chargement de l’espace professeur…</div>;
@@ -383,7 +423,7 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
       return 'La note doit être comprise entre 0 et 20.';
     }
     const cleanGrade = grade === null ? null : Math.round(grade * 4) / 4;
-    const cleanFeedback = feedback.trim() || null;
+    const cleanFeedback = feedback.trim().slice(0, 3000) || null;
     try {
       await updateDoc(doc(db, 'submissions', reviewing.id), {
         status: 'graded',
@@ -448,22 +488,46 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
       />
     ),
     courses: (
-      <OpenResourcesScreen
-        title="Cours"
-        subtitle="Libre accès · sans échéance"
-        actionLabel="Publier un cours"
-        emptyTitle="Aucun cours publié"
-        emptyIcon={<IconBookCourse size={24} />}
-        deleteTitle="Supprimer le cours"
-        deleteMessage="Suppression définitive du cours et de son fichier."
-        items={courses}
-        classes={availableClasses}
-        currentUserId={profile.id}
-        classNameOf={classNameOf}
-        onNew={() => setShowCourseForm(true)}
-        onDelete={deleteCourse}
-        onOpenFile={openFile}
-      />
+      <>
+        <OpenResourcesScreen
+          title="Cours"
+          subtitle="Libre accès · chaque cours est associé uniquement aux classes sélectionnées"
+          actionLabel="Publier un cours"
+          emptyTitle="Aucun cours publié"
+          emptyIcon={<IconBookCourse size={24} />}
+          deleteTitle="Supprimer le cours"
+          deleteMessage="Suppression définitive du cours et de son fichier."
+          items={courses}
+          classes={availableClasses}
+          currentUserId={profile.id}
+          classNameOf={classNameOf}
+          onNew={() => {
+            setCoursePrefill(null);
+            setShowCourseForm(true);
+          }}
+          onDelete={deleteCourse}
+          onOpenFile={openFile}
+        />
+        <CourseProgramPanel
+          mode="teacher"
+          classes={availableClasses}
+          classSubjectsMap={classSubjectsMap}
+          programs={coursePrograms}
+          defaultSubject={profile.subject}
+          userId={profile.id}
+          onProgramSaved={(saved) =>
+            setCoursePrograms((cur) => {
+              const idx = cur.findIndex((p) => p.id === saved.id);
+              if (idx >= 0) return cur.map((p, i) => (i === idx ? saved : p));
+              return [...cur, saved];
+            })
+          }
+          onPickChapterForCourse={(clsId: string, subj: string, chapter: ProgramItem) => {
+            setCoursePrefill({ classIds: [clsId], subject: subj, title: chapter.title });
+            setShowCourseForm(true);
+          }}
+        />
+      </>
     ),
     practice: (
       <OpenResourcesScreen
@@ -529,8 +593,16 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
           classes={availableClasses}
           teacherId={profile.id}
           defaultSubject={profile.subject ?? ''}
-          onClose={() => setShowCourseForm(false)}
-          onCreated={(created) => setCourses((current) => [created, ...current])}
+          subjects={subjects}
+          classSubjectsMap={classSubjectsMap}
+          programs={coursePrograms}
+          prefill={coursePrefill}
+          allowMultiClass
+          onClose={() => {
+            setShowCourseForm(false);
+            setCoursePrefill(null);
+          }}
+          onCreated={(createdItems) => setCourses((current) => [...createdItems, ...current])}
         />
       )}
       {showPracticeForm && (
@@ -542,8 +614,12 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
           classes={availableClasses}
           teacherId={profile.id}
           defaultSubject={profile.subject ?? ''}
+          subjects={subjects}
+          classSubjectsMap={classSubjectsMap}
+          programs={coursePrograms}
+          allowMultiClass
           onClose={() => setShowPracticeForm(false)}
-          onCreated={(created) => setPracticeExercises((current) => [created, ...current])}
+          onCreated={(createdItems) => setPracticeExercises((current) => [...createdItems, ...current])}
         />
       )}
       {showExerciseForm && (
@@ -836,33 +912,36 @@ function StudentsScreen({
       {filtered.length === 0 ? (
         <EmptyState icon={<IconUsers size={24} />} title="Aucun élève" />
       ) : (
-        <div className="panel table-wrap">
-          <table>
-            <thead>
-              <tr><th>Élève</th><th>Identifiant</th><th>Classe</th><th>Voie</th></tr>
-            </thead>
-            <tbody>
-              {filtered.map((item) => (
-                <tr key={item.id}>
-                  <td>
-                    <div className="member-cell">
-                      <UserAvatar profile={item} size={28} radius={6} />
-                      <strong>{item.full_name}</strong>
-                    </div>
-                  </td>
-                  <td><span className="mono-id">{item.identifiant ?? identifierOf(item.email)}</span></td>
-                  <td>{classNameOf(item.class_id)}</td>
-                  <td>
-                    {item.track === 'renforcement' ? (
-                      <Badge tone="amber">En renforcement</Badge>
-                    ) : (
-                      <Badge tone="blue">En cours</Badge>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="panel" style={{ padding: 0 }}>
+          <div className="table-header">
+            <h2>Liste des élèves</h2>
+            <span>{filtered.length}</span>
+          </div>
+          <div className="teacher-raw-list">
+            {filtered.map((item) => (
+              <div className="teacher-raw-row" key={item.id}>
+                <div className="member-cell" style={{ minWidth: 0, flex: 1 }}>
+                  <UserAvatar profile={item} size={32} radius={8} />
+                  <div className="teacher-raw-info">
+                    <span className="teacher-raw-name">{item.full_name}</span>
+                    <MetaLine
+                      items={[
+                        item.identifiant ?? identifierOf(item.email),
+                        classNameOf(item.class_id),
+                      ]}
+                    />
+                  </div>
+                </div>
+                <div className="teacher-row-actions-group">
+                  {item.track === 'renforcement' ? (
+                    <Badge tone="amber">En renforcement</Badge>
+                  ) : (
+                    <Badge tone="blue">En cours</Badge>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </>
@@ -1342,59 +1421,61 @@ function SubmissionsScreen({
       {filtered.length === 0 ? (
         <EmptyState icon={<IconFileCheck size={24} />} title="Aucun rendu" />
       ) : (
-        <div className="panel table-wrap">
-          <table>
-            <thead>
-              <tr><th>Élève</th><th>Exercice</th><th>Envoyé le</th><th>Détection IA</th><th>Note</th><th>Statut</th><th className="table-actions-col">Actions</th></tr>
-            </thead>
-            <tbody>
-              {filtered.map((item) => {
-                const entry = analysisById[item.id];
-                const ex = exercises.find((e) => e.id === item.exercise_id);
-                const totalPts = ex?.total_points ?? 20;
-                const aiTone = item.ai_verdict === 'ai' ? 'red' : item.ai_verdict === 'suspect' ? 'amber' : 'green';
-                const aiLabel = item.ai_verdict === 'ai' ? 'IA probable' : item.ai_verdict === 'suspect' ? 'Suspect' : 'Humain';
-                return (
-                  <tr key={item.id}>
-                    <td><strong>{studentMap[item.student_id]?.full_name ?? 'Élève'}</strong></td>
-                    <td>{titleOf(item.exercise_id)}</td>
-                    <td>{formatDateTime(item.created_at)}</td>
-                    <td>
-                      {typeof item.ai_score === 'number' && item.ai_verdict ? (
-                        <Badge tone={aiTone}>{aiLabel} · {item.ai_score}%</Badge>
-                      ) : entry ? (
-                        <AiVerdictBadge report={entry.report} cohortCount={entry.cohort.length} />
-                      ) : (
-                        <Badge tone="gray">—</Badge>
-                      )}
-                    </td>
-                    <td className="tabular-nums">
-                      {typeof item.grade === 'number' ? (
-                        <strong>{item.grade}/20</strong>
-                      ) : typeof item.ai_suggested_grade === 'number' ? (
-                        <span className="muted" title="Note proposée par l’IA selon le barème">
-                          IA : {item.ai_suggested_grade}/{totalPts}
-                        </span>
-                      ) : (
-                        <span className="muted">—</span>
-                      )}
-                    </td>
-                    <td>{item.status === 'graded' ? <Badge tone="green">Traité</Badge> : <Badge tone="amber">À traiter</Badge>}</td>
-                    <td className="table-actions">
-                      {item.attachment_url && (
-                        <button className="btn btn-small" type="button" onClick={() => onOpenFile(item.attachment_url!, `Copie de ${studentMap[item.student_id]?.full_name ?? 'Élève'}`)}>
-                          <BookOpen size={13} /> Lire
-                        </button>
-                      )}
-                      <button className="btn btn-small btn-primary" type="button" onClick={() => onReview(item)}>
-                        {item.status === 'graded' ? 'Modifier' : 'Traiter'}
+        <div className="panel" style={{ padding: 0 }}>
+          <div className="table-header">
+            <h2>Copies reçues</h2>
+            <span>{filtered.length}</span>
+          </div>
+          <div className="teacher-raw-list">
+            {filtered.map((item) => {
+              const entry = analysisById[item.id];
+              const ex = exercises.find((e) => e.id === item.exercise_id);
+              const totalPts = ex?.total_points ?? 20;
+              const aiTone = item.ai_verdict === 'ai' ? 'red' : item.ai_verdict === 'suspect' ? 'amber' : 'green';
+              const aiLabel = item.ai_verdict === 'ai' ? 'IA probable' : item.ai_verdict === 'suspect' ? 'Suspect' : 'Humain';
+              const gradeSummary =
+                typeof item.grade === 'number'
+                  ? `Note : ${item.grade}/20`
+                  : typeof item.ai_suggested_grade === 'number'
+                    ? `IA : ${item.ai_suggested_grade}/${totalPts}`
+                    : null;
+              return (
+                <div className="teacher-raw-row" key={item.id}>
+                  <div className="teacher-raw-info">
+                    <span className="teacher-raw-name">
+                      {studentMap[item.student_id]?.full_name ?? 'Élève'} · {titleOf(item.exercise_id)}
+                    </span>
+                    <MetaLine
+                      items={[
+                        formatDateTime(item.created_at),
+                        gradeSummary,
+                        item.status === 'graded' ? 'Traité' : 'À traiter',
+                      ]}
+                    />
+                  </div>
+                  <div className="teacher-row-actions-group">
+                    {typeof item.ai_score === 'number' && item.ai_verdict ? (
+                      <Badge tone={aiTone}>{aiLabel} · {item.ai_score}%</Badge>
+                    ) : entry ? (
+                      <AiVerdictBadge report={entry.report} cohortCount={entry.cohort.length} />
+                    ) : null}
+                    {item.attachment_url && (
+                      <button
+                        className="btn btn-small"
+                        type="button"
+                        onClick={() => onOpenFile(item.attachment_url!, `Copie de ${studentMap[item.student_id]?.full_name ?? 'Élève'}`)}
+                      >
+                        <BookOpen size={13} /> Lire
                       </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                    )}
+                    <button className="btn btn-small btn-primary" type="button" onClick={() => onReview(item)}>
+                      {item.status === 'graded' ? 'Modifier' : 'Traiter'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
       {showAnalyzer && (
@@ -1464,6 +1545,11 @@ function OpenResourceForm({
   classes,
   teacherId,
   defaultSubject,
+  subjects = [],
+  classSubjectsMap = {},
+  programs = [],
+  prefill = null,
+  allowMultiClass = false,
   onClose,
   onCreated,
 }: {
@@ -1474,22 +1560,67 @@ function OpenResourceForm({
   classes: ClassInfo[];
   teacherId: string;
   defaultSubject: string;
+  subjects?: Subject[];
+  classSubjectsMap?: ClassSubjectsMap;
+  programs?: CourseProgram[];
+  prefill?: { classIds: string[]; subject: string; title: string } | null;
+  allowMultiClass?: boolean;
   onClose: () => void;
-  onCreated: (item: CourseItem) => void;
+  onCreated: (items: CourseItem[]) => void;
 }) {
-  const [title, setTitle] = useState('');
+  const initialClassIds = useMemo(() => {
+    if (prefill?.classIds?.length) return prefill.classIds;
+    return classes[0]?.id ? [classes[0].id] : [];
+  }, [prefill, classes]);
+
+  const [title, setTitle] = useState(prefill?.title ?? '');
   const [description, setDescription] = useState('');
-  const [classId, setClassId] = useState(classes[0]?.id ?? '');
-  const [subject, setSubject] = useState(defaultSubject);
+  const [selectedClassIds, setSelectedClassIds] = useState<string[]>(initialClassIds);
+  const [subject, setSubject] = useState(prefill?.subject ?? defaultSubject);
   const [file, setFile] = useState<File | null>(null);
   const [linkUrl, setLinkUrl] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const toggleClassId = (id: string): void => {
+    setSelectedClassIds((current) => {
+      if (!allowMultiClass) return [id];
+      if (current.includes(id)) return current.filter((c) => c !== id);
+      return [...current, id];
+    });
+  };
+
+  const suggestedSubjects = useMemo(() => {
+    const affiliated = new Set<string>();
+    for (const cid of selectedClassIds) {
+      for (const s of classSubjectsMap[cid] ?? []) affiliated.add(s);
+    }
+    const all = new Set<string>(affiliated);
+    if (defaultSubject.trim()) all.add(defaultSubject.trim());
+    for (const s of subjects) all.add(s.name);
+    return {
+      affiliated,
+      list: [...all].sort((a, b) => a.localeCompare(b, 'fr')),
+    };
+  }, [selectedClassIds, classSubjectsMap, defaultSubject, subjects]);
+
+  const matchingProgramItems = useMemo(() => {
+    const firstClass = selectedClassIds[0];
+    const cleanSubj = subject.trim().toLowerCase();
+    if (!firstClass || !cleanSubj) return [];
+    const targetId = courseProgramDocId(firstClass, subject);
+    const prog = programs.find(
+      (p) =>
+        p.id === targetId ||
+        (p.class_id === firstClass && p.subject.trim().toLowerCase() === cleanSubj),
+    );
+    return prog?.items ?? [];
+  }, [programs, selectedClassIds, subject]);
+
   const submit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
-    if (!classId) {
-      setError('Choisissez une classe.');
+    if (selectedClassIds.length === 0) {
+      setError('Sélectionnez au moins une classe concernée.');
       return;
     }
     setBusy(true);
@@ -1507,28 +1638,33 @@ function OpenResourceForm({
     }
     const cleanSubject = subject.trim() || null;
     const cleanDescription = description.trim() || null;
+    const cleanTitle = title.trim();
     try {
-      const docRef = await addDoc(collection(db, collectionName), {
-        class_id: classId,
-        teacher_id: teacherId,
-        subject: cleanSubject,
-        title: title.trim(),
-        description: cleanDescription,
-        attachment_url: attachmentPath,
-        attachment_name: attachmentName,
-        created_at: serverTimestamp(),
-      });
-      onCreated({
-        id: docRef.id,
-        class_id: classId,
-        teacher_id: teacherId,
-        subject: cleanSubject,
-        title: title.trim(),
-        description: cleanDescription,
-        attachment_url: attachmentPath,
-        attachment_name: attachmentName,
-        created_at: new Date().toISOString(),
-      });
+      const createdList: CourseItem[] = [];
+      for (const cid of selectedClassIds) {
+        const docRef = await addDoc(collection(db, collectionName), {
+          class_id: cid,
+          teacher_id: teacherId,
+          subject: cleanSubject,
+          title: cleanTitle,
+          description: cleanDescription,
+          attachment_url: attachmentPath,
+          attachment_name: attachmentName,
+          created_at: serverTimestamp(),
+        });
+        createdList.push({
+          id: docRef.id,
+          class_id: cid,
+          teacher_id: teacherId,
+          subject: cleanSubject,
+          title: cleanTitle,
+          description: cleanDescription,
+          attachment_url: attachmentPath,
+          attachment_name: attachmentName,
+          created_at: new Date().toISOString(),
+        });
+      }
+      onCreated(createdList);
       onClose();
     } catch {
       if (file && attachmentPath) await removeSchoolFile(attachmentPath);
@@ -1539,21 +1675,86 @@ function OpenResourceForm({
   };
 
   return (
-    <Modal title={modalTitle} onClose={onClose}>
+    <Modal title={modalTitle} onClose={onClose} wide={allowMultiClass}>
       <form onSubmit={submit}>
-        <Field label="Titre">
-          <input required value={title} onChange={(event) => setTitle(event.target.value)} placeholder={titlePlaceholder} />
-        </Field>
-        <div className="form-grid">
+        {allowMultiClass ? (
+          <div className="field">
+            <span className="field-label">
+              <span>Classes concernées ({selectedClassIds.length})</span>
+              <em>Ce contenu sera visible uniquement par les classes cochées</em>
+            </span>
+            <div className="course-class-grid" role="group" aria-label="Classes concernées">
+              {classes.map((item) => {
+                const checked = selectedClassIds.includes(item.id);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={checked}
+                    className={`course-class-tile${checked ? ' is-selected' : ''}`}
+                    onClick={() => toggleClassId(item.id)}
+                  >
+                    <span className="course-class-check">
+                      {checked && <Check size={13} />}
+                    </span>
+                    <span>{item.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
           <Field label="Classe">
-            <select value={classId} onChange={(event) => setClassId(event.target.value)}>
+            <select value={selectedClassIds[0] ?? ''} onChange={(event) => setSelectedClassIds([event.target.value])}>
               {classes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
             </select>
           </Field>
-          <Field label="Matière" hint="facultatif">
-            <input value={subject} onChange={(event) => setSubject(event.target.value)} placeholder="Ex. Physique-Chimie" />
+        )}
+
+        <Field label="Matière" hint={suggestedSubjects.affiliated.size > 0 ? 'affiliée à la classe ou libre' : 'facultatif'}>
+          {suggestedSubjects.list.length > 0 && (
+            <div className="program-chip-row" style={{ marginBottom: 8 }}>
+              {suggestedSubjects.list.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  className={`program-tab-btn${subject.trim().toLowerCase() === s.toLowerCase() ? ' is-active' : ''}`}
+                  onClick={() => setSubject(s)}
+                >
+                  <span>{s}</span>
+                  {suggestedSubjects.affiliated.has(s) && <Check size={12} />}
+                </button>
+              ))}
+            </div>
+          )}
+          <input value={subject} onChange={(event) => setSubject(event.target.value)} placeholder="Ex. Physique-Chimie" />
+        </Field>
+
+        {matchingProgramItems.length > 0 && (
+          <Field label="Chapitre du programme" hint="facultatif">
+            <select
+              value=""
+              onChange={(event) => {
+                const chosen = matchingProgramItems.find((item) => item.id === event.target.value);
+                if (chosen) {
+                  setTitle(chosen.title);
+                  if (chosen.notes && !description.trim()) setDescription(chosen.notes);
+                }
+              }}
+            >
+              <option value="">Choisir un chapitre du programme pour préremplir…</option>
+              {matchingProgramItems.map((item, idx) => (
+                <option key={item.id} value={item.id}>
+                  {String(idx + 1).padStart(2, '0')}. {item.title}{item.done ? ' ✓' : ''}
+                </option>
+              ))}
+            </select>
           </Field>
-        </div>
+        )}
+
+        <Field label="Titre">
+          <input required value={title} onChange={(event) => setTitle(event.target.value)} placeholder={titlePlaceholder} />
+        </Field>
         <Field label="Description" hint="facultatif">
           <textarea rows={3} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Contenu ou chapitres…" />
         </Field>
@@ -1567,7 +1768,9 @@ function OpenResourceForm({
         {error && <div className="form-error">{error}</div>}
         <div className="modal-actions">
           <button className="btn" type="button" onClick={onClose} disabled={busy}>Annuler</button>
-          <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? 'Publication…' : 'Publier'}</button>
+          <button className="btn btn-primary" type="submit" disabled={busy}>
+            {busy ? 'Publication…' : selectedClassIds.length > 1 ? `Publier (${selectedClassIds.length} classes)` : 'Publier'}
+          </button>
         </div>
       </form>
     </Modal>
@@ -2055,7 +2258,7 @@ function ReviewForm({
       setGradeInput(String(normalizedAiGradeOn20));
     }
     if (submission.ai_feedback && !feedback.trim()) {
-      setFeedback(submission.ai_feedback);
+      setFeedback(submission.ai_feedback.slice(0, 3000));
     }
   };
 
@@ -2253,8 +2456,8 @@ function ReviewForm({
             </div>
           </div>
         </div>
-        <Field label="Commentaire de correction" hint="LaTeX accepté">
-          <textarea rows={4} value={feedback} onChange={(event) => setFeedback(event.target.value)} placeholder="Appréciation et conseils pour l’élève…" />
+        <Field label="Commentaire de correction" hint="LaTeX accepté · 3000 car. max">
+          <textarea rows={4} maxLength={3000} value={feedback} onChange={(event) => setFeedback(event.target.value)} placeholder="Appréciation et conseils pour l’élève…" />
         </Field>
         {feedback.includes('$') && (
           <div className="quiz-latex-preview" style={{ marginBottom: 12 }}>

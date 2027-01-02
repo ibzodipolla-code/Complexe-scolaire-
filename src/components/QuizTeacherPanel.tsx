@@ -1621,32 +1621,44 @@ function QuizBuilderView({
         </div>
       )}
 
-      {/* Mobile Compact Numbered Question Strip */}
-      <div className="qz-q-strip-mobile" aria-label="Questions">
-        {builder.questions.map((q, idx) => {
-          const isCurrent = idx === activeQIndex;
-          const ok = isQuestionComplete(q);
-          return (
-            <button
-              key={q.id}
-              type="button"
-              className={`qz-q-pill${isCurrent ? ' is-active' : ''}${ok ? ' is-done' : ''}`}
-              onClick={() => {
-                setActiveQIndex(idx);
-                setActiveField('prompt');
-              }}
-            >
-              {idx + 1}
-            </button>
-          );
-        })}
+      {/* Mobile Compact Question Bar */}
+      <div className="qz-q-strip-mobile" aria-label="Navigation des questions">
+        <div className="qz-q-pager">
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Question précédente"
+            disabled={activeQIndex === 0}
+            onClick={() => {
+              setActiveQIndex((i) => Math.max(0, i - 1));
+              setActiveField('prompt');
+            }}
+          >
+            <ArrowLeft size={15} />
+          </button>
+          <span className="qz-q-pager-label tabular-nums">
+            Question {activeQIndex + 1} / {builder.questions.length}
+          </span>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Question suivante"
+            disabled={activeQIndex >= builder.questions.length - 1}
+            onClick={() => {
+              setActiveQIndex((i) => Math.min(builder.questions.length - 1, i + 1));
+              setActiveField('prompt');
+            }}
+          >
+            <ArrowRight size={15} />
+          </button>
+        </div>
         <button
           type="button"
-          className="qz-q-pill is-add"
+          className="btn btn-small"
           aria-label="Ajouter une question"
           onClick={addQuestion}
         >
-          <Plus size={16} />
+          <Plus size={14} /> Ajouter
         </button>
       </div>
 

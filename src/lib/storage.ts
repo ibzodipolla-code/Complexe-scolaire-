@@ -14,6 +14,18 @@ export { isSafeDataMediaUrl, isSafeHttpUrl, isSafeMediaUrl, sanitizeDownloadName
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
 const MAX_FIRESTORE_DATA_URL_LENGTH = 790_000;
+const AUDIO_TYPES = new Set([
+  'audio/webm',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/ogg',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/aac',
+  'audio/x-m4a',
+  'audio/opus',
+]);
 const ALLOWED_TYPES = new Set([
   'application/pdf',
   'image/png',
@@ -24,6 +36,7 @@ const ALLOWED_TYPES = new Set([
   'image/bmp',
   'application/msword',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  ...AUDIO_TYPES,
 ]);
 
 const MEDIA_PREFIX = 'media:';
@@ -57,7 +70,10 @@ function safeFileName(name: string): string {
 }
 
 export function inferMimeType(file: File | Blob, fileName?: string): string {
-  if (file.type) return file.type.toLowerCase();
+  if (file.type) {
+    const base = file.type.split(';')[0]?.trim().toLowerCase();
+    if (base) return base;
+  }
   const lower = (fileName ?? (file instanceof File ? file.name : '')).toLowerCase();
   if (lower.endsWith('.pdf')) return 'application/pdf';
   if (lower.endsWith('.doc')) return 'application/msword';
@@ -70,6 +86,13 @@ export function inferMimeType(file: File | Blob, fileName?: string): string {
   if (lower.endsWith('.gif')) return 'image/gif';
   if (lower.endsWith('.avif')) return 'image/avif';
   if (lower.endsWith('.bmp')) return 'image/bmp';
+  if (lower.endsWith('.webm')) return 'audio/webm';
+  if (lower.endsWith('.m4a') || lower.endsWith('.mp4')) return 'audio/mp4';
+  if (lower.endsWith('.ogg')) return 'audio/ogg';
+  if (lower.endsWith('.opus')) return 'audio/opus';
+  if (lower.endsWith('.mp3')) return 'audio/mpeg';
+  if (lower.endsWith('.wav')) return 'audio/wav';
+  if (lower.endsWith('.aac')) return 'audio/aac';
   return '';
 }
 
@@ -147,6 +170,29 @@ export async function uploadSchoolFile(
         path: null,
         error: 'Le fichier dépasse la taille autorisée sans stockage cloud. Ajoutez un lien URL (Google Drive, etc.).',
       };
+    }
+  }
+
+  if (MEDIA_CATEGORIES.has(category) && AUDIO_TYPES.has(mimeType)) {
+    try {
+      const rawBytes = new Uint8Array(await file.arrayBuffer());
+      const dataUrl = encodeDataUrl(rawBytes, mimeType);
+      if (dataUrl.length <= MAX_FIRESTORE_DATA_URL_LENGTH) {
+        const docRef = await addDoc(collection(db, 'school_media'), {
+          data_url: dataUrl,
+          mime_type: mimeType,
+          file_name: safeFileName(file.name),
+          category,
+          owner_id: ownerId,
+          encoding: 'identity',
+          created_at: serverTimestamp(),
+        });
+        const mediaPath = `${MEDIA_PREFIX}${docRef.id}`;
+        mediaCache.set(mediaPath, dataUrl);
+        return { path: mediaPath, error: null };
+      }
+    } catch {
+      /* fall through to Firebase Storage fallback */
     }
   }
 

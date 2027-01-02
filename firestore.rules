@@ -353,6 +353,7 @@ service cloud.firestore {
         && (!('encoding' in data) || data.encoding in ['gzip', 'identity'])
         && (
           data.data_url.matches('^data:image/(webp|jpeg|png);base64,.*')
+          || data.data_url.matches('^data:audio/(webm|mp4|mpeg|mp3|ogg|wav|x-wav|aac|x-m4a|opus);base64,[A-Za-z0-9+/=]+$')
           || data.data_url.matches('^data:application/pdf;base64,.*')
           || data.data_url.matches('^data:application/msword;base64,.*')
           || data.data_url.matches('^data:application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document;base64,.*')
@@ -422,6 +423,52 @@ service cloud.firestore {
         && data.created_at is timestamp;
     }
 
+    function isValidClassSubjects(data) {
+      return data.keys().hasAll(['class_id', 'subjects', 'updated_at'])
+        && data.keys().hasOnly(['class_id', 'subjects', 'updated_at'])
+        && isValidId(data.class_id)
+        && data.subjects is list && data.subjects.size() <= 40
+        && data.updated_at is timestamp;
+    }
+
+    function isValidCourseProgram(data) {
+      return data.keys().hasAll(['class_id', 'subject', 'items', 'updated_by', 'updated_at'])
+        && data.keys().hasOnly(['class_id', 'subject', 'items', 'updated_by', 'updated_at'])
+        && isValidId(data.class_id)
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80
+        && data.items is list && data.items.size() <= 80
+        && isValidId(data.updated_by)
+        && data.updated_at is timestamp;
+    }
+
+    function isValidAdminAiThread(data) {
+      return data.keys().hasAll(['owner_id', 'title', 'messages', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['owner_id', 'title', 'messages', 'created_at', 'updated_at'])
+        && data.owner_id == 'admin'
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.messages is list && data.messages.size() <= 60
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidAdminAiDocument(data) {
+      return data.keys().hasAll(['owner_id', 'title', 'category', 'content_markdown', 'created_at', 'updated_at'])
+        && data.keys().hasOnly([
+          'owner_id', 'thread_id', 'title', 'subtitle', 'category',
+          'class_name', 'subject', 'content_markdown', 'created_at', 'updated_at'
+        ])
+        && data.owner_id == 'admin'
+        && (!('thread_id' in data) || isOptionalString(data.thread_id, 128))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('subtitle' in data) || isOptionalString(data.subtitle, 240))
+        && data.category in ['cours', 'fiche', 'evaluation', 'circulaire', 'rapport', 'autre']
+        && (!('class_name' in data) || isOptionalString(data.class_name, 80))
+        && (!('subject' in data) || isOptionalString(data.subject, 80))
+        && data.content_markdown is string && data.content_markdown.size() >= 1 && data.content_markdown.size() <= 40000
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
     // ---------- Collection Rules ----------
 
     match /test/connection {
@@ -460,7 +507,7 @@ service cloud.firestore {
 
     match /profiles/{userId} {
       allow get: if isValidId(userId);
-      allow list: if resource.data.role is string;
+      allow list: if resource.data.role in ['admin', 'teacher', 'student'];
       allow create: if isValidId(userId)
         && isValidProfile(incoming())
         && incoming().id == userId
@@ -517,7 +564,7 @@ service cloud.firestore {
 
     match /teacher_class_assignments/{assignmentId} {
       allow get: if isValidId(assignmentId);
-      allow list: if resource.data.teacher_id is string;
+      allow list: if resource.data.teacher_id is string || resource.data.class_id is string;
       allow create: if isValidId(assignmentId)
         && isValidAssignment(incoming())
         && incoming().created_at == request.time;
@@ -758,6 +805,66 @@ service cloud.firestore {
         && incoming().created_at == request.time
         && exists(/databases/$(database)/documents/quizzes/$(incoming().quiz_id));
       allow delete: if isValidId(attemptId);
+    }
+
+    match /class_subjects/{classId} {
+      allow get: if isValidId(classId);
+      allow list: if resource.data.class_id is string;
+      allow create: if isValidId(classId)
+        && isValidClassSubjects(incoming())
+        && incoming().class_id == classId
+        && incoming().updated_at == request.time
+        && exists(/databases/$(database)/documents/classes/$(classId));
+      allow update: if isValidId(classId)
+        && isValidClassSubjects(incoming())
+        && incoming().class_id == existing().class_id
+        && incoming().updated_at == request.time;
+      allow delete: if isValidId(classId);
+    }
+
+    match /course_programs/{programId} {
+      allow get: if isValidId(programId);
+      allow list: if resource.data.class_id is string;
+      allow create: if isValidId(programId)
+        && isValidCourseProgram(incoming())
+        && incoming().updated_at == request.time
+        && exists(/databases/$(database)/documents/classes/$(incoming().class_id));
+      allow update: if isValidId(programId)
+        && isValidCourseProgram(incoming())
+        && incoming().class_id == existing().class_id
+        && incoming().subject == existing().subject
+        && incoming().updated_at == request.time;
+      allow delete: if isValidId(programId);
+    }
+
+    match /admin_ai_threads/{threadId} {
+      allow get: if isValidId(threadId) && resource.data.owner_id == 'admin';
+      allow list: if resource.data.owner_id == 'admin';
+      allow create: if isValidId(threadId)
+        && isValidAdminAiThread(incoming())
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time;
+      allow update: if isValidId(threadId)
+        && isValidAdminAiThread(incoming())
+        && incoming().owner_id == existing().owner_id
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time;
+      allow delete: if isValidId(threadId) && existing().owner_id == 'admin';
+    }
+
+    match /admin_ai_documents/{docId} {
+      allow get: if isValidId(docId) && resource.data.owner_id == 'admin';
+      allow list: if resource.data.owner_id == 'admin';
+      allow create: if isValidId(docId)
+        && isValidAdminAiDocument(incoming())
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time;
+      allow update: if isValidId(docId)
+        && isValidAdminAiDocument(incoming())
+        && incoming().owner_id == existing().owner_id
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time;
+      allow delete: if isValidId(docId) && existing().owner_id == 'admin';
     }
   }
 }

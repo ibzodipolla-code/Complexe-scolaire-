@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { onSnapshot } from 'firebase/firestore';
 import { ArrowLeft, Copy, Download, FileText, MessagesSquare, Mic, Paperclip, Send, Trash2, Users, X } from 'lucide-react';
 import UserAvatar from '@/components/UserAvatar';
@@ -524,7 +525,7 @@ export default function Messenger({
         <Composer profile={profile} target={active} onSend={push} />
       </section>
 
-      {previewImage && isSafeMediaUrl(previewImage.src) && (
+      {previewImage && isSafeMediaUrl(previewImage.src) && createPortal(
         <div
           className="media-lightbox"
           role="dialog"
@@ -559,7 +560,8 @@ export default function Messenger({
             className="media-lightbox-img"
             onClick={(event) => event.stopPropagation()}
           />
-        </div>
+        </div>,
+        document.body,
       )}
 
       {messageToDelete && (
@@ -806,8 +808,8 @@ function FileBubble({
       return <div className="bubble-media-loading">Chargement du message vocal…</div>;
     }
     return (
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 200, padding: 4 }}>
-        <audio controls src={url} style={{ height: 32, maxWidth: '100%' }} preload="metadata" />
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 210, padding: 4 }}>
+        <audio controls playsInline src={url} style={{ height: 36, maxWidth: '100%' }} preload="metadata" />
       </div>
     );
   }
@@ -874,10 +876,16 @@ function Composer({
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<number | null>(null);
+  const recordStartRef = useRef<number>(0);
+  const recordCancelledRef = useRef<boolean>(false);
 
   useEffect(() => {
     return () => {
       if (recordTimerRef.current) window.clearInterval(recordTimerRef.current);
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        recordCancelledRef.current = true;
+        mediaRecorderRef.current.stop();
+      }
     };
   }, []);
 
@@ -913,11 +921,32 @@ function Composer({
   };
 
   const startVoiceRecording = async (): Promise<void> => {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setError('L’enregistrement vocal n’est pas pris en charge sur ce navigateur.');
+      return;
+    }
+
     try {
       setError(null);
       audioChunksRef.current = [];
+      recordCancelledRef.current = false;
+
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
+      const preferredMimes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+        'audio/ogg',
+      ];
+      const supportedMime =
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? preferredMimes.find((mime) => MediaRecorder.isTypeSupported(mime))
+          : undefined;
+
+      const recorder = supportedMime
+        ? new MediaRecorder(stream, { mimeType: supportedMime, audioBitsPerSecond: 32_000 })
+        : new MediaRecorder(stream);
       mediaRecorderRef.current = recorder;
 
       recorder.ondataavailable = (e) => {
@@ -925,23 +954,40 @@ function Composer({
       };
 
       recorder.onstop = async () => {
-        stream.getTracks().forEach((track) => track.stop());
-        const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
-        if (blob.size > 0) {
-          await handleVoiceBlob(blob, recordSeconds || 1);
+        if (recordTimerRef.current) {
+          window.clearInterval(recordTimerRef.current);
+          recordTimerRef.current = null;
         }
+        stream.getTracks().forEach((track) => track.stop());
+        const cancelled = recordCancelledRef.current;
+        const durationSec = Math.max(1, Math.round((Date.now() - recordStartRef.current) / 1000));
+        const rawMime = recorder.mimeType || supportedMime || audioChunksRef.current[0]?.type || 'audio/webm';
+        const baseMime = rawMime.split(';')[0]?.trim().toLowerCase() || 'audio/webm';
+        const blob = new Blob(audioChunksRef.current, { type: baseMime });
+        audioChunksRef.current = [];
         setRecording(false);
         setRecordSeconds(0);
+        if (!cancelled && blob.size > 0) {
+          await handleVoiceBlob(blob, durationSec, baseMime);
+        }
       };
 
-      recorder.start();
+      recordStartRef.current = Date.now();
+      recorder.start(250);
       setRecording(true);
       setRecordSeconds(0);
       recordTimerRef.current = window.setInterval(() => {
-        setRecordSeconds((s) => s + 1);
-      }, 1000);
-    } catch {
-      setError('Impossible d’accéder au microphone.');
+        setRecordSeconds(Math.max(0, Math.floor((Date.now() - recordStartRef.current) / 1000)));
+      }, 500);
+    } catch (err) {
+      const name = err instanceof DOMException ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setError('Autorisation microphone refusée. Autorisez l’accès au micro dans votre navigateur.');
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        setError('Aucun microphone détecté sur cet appareil.');
+      } else {
+        setError('Impossible d’accéder au microphone.');
+      }
       setRecording(false);
     }
   };
@@ -959,11 +1005,35 @@ function Composer({
     }
   };
 
-  const handleVoiceBlob = async (blob: Blob, durationSec: number): Promise<void> => {
+  const cancelVoiceRecording = (): void => {
+    recordCancelledRef.current = true;
+    audioChunksRef.current = [];
+    if (recordTimerRef.current) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    } else {
+      setRecording(false);
+      setRecordSeconds(0);
+    }
+  };
+
+  const handleVoiceBlob = async (blob: Blob, durationSec: number, mimeType: string): Promise<void> => {
     setBusy(true);
     setError(null);
     try {
-      const file = new File([blob], `vocal_${Date.now()}.webm`, { type: 'audio/webm' });
+      const ext = mimeType === 'audio/mp4' || mimeType === 'audio/x-m4a'
+        ? 'm4a'
+        : mimeType === 'audio/ogg'
+          ? 'ogg'
+          : mimeType === 'audio/mpeg' || mimeType === 'audio/mp3'
+            ? 'mp3'
+            : mimeType === 'audio/wav' || mimeType === 'audio/x-wav'
+              ? 'wav'
+              : 'webm';
+      const file = new File([blob], `vocal_${Date.now()}.${ext}`, { type: mimeType });
       const uploaded = await uploadStaffAttachment(file, profile.id, file.name);
       if (uploaded.error || !uploaded.path) {
         setError(uploaded.error ?? 'Envoi du vocal impossible.');
@@ -976,7 +1046,7 @@ function Composer({
         to: target,
         kind: 'file',
         path: uploaded.path,
-        mimeType: 'audio/webm',
+        mimeType,
         fileName: `Message vocal (${durationSec}s)`,
         at: Date.now(),
       });
@@ -1068,14 +1138,7 @@ function Composer({
             <strong style={{ fontSize: 13, color: 'var(--brand)' }}>Enregistrement vocal… {formatRecTime(recordSeconds)}</strong>
             <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
               <button type="button" className="btn btn-small btn-danger" onClick={stopVoiceRecording}>Envoyer</button>
-              <button type="button" className="btn btn-small" onClick={() => {
-                if (mediaRecorderRef.current) {
-                  audioChunksRef.current = [];
-                  mediaRecorderRef.current.stop();
-                }
-                setRecording(false);
-                setRecordSeconds(0);
-              }}>Annuler</button>
+              <button type="button" className="btn btn-small" onClick={cancelVoiceRecording}>Annuler</button>
             </div>
           </div>
         ) : (

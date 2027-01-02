@@ -9,7 +9,7 @@
     "build": "vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types --test firestore.rules.test.ts src/lib/aiDetector.test.ts src/lib/mathAst.test.ts src/lib/mobileNav.test.ts src/lib/security.test.ts",
+    "test": "node --experimental-strip-types --test firestore.rules.test.ts src/lib/aiDetector.test.ts src/lib/aiDocs.test.ts src/lib/mathAst.test.ts src/lib/mobileNav.test.ts src/lib/security.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.app.json"
   },
   "dependencies": {

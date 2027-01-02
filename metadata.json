@@ -1,6 +1,6 @@
 {
   "name": "CSSE-SADA TAMIMOU WANE",
   "description": "Plateforme scolaire du lycée scientifique privé CSSE-SADA TAMIMOU WANE à Mbour, Sénégal.",
-  "requestFramePermissions": ["camera"],
+  "requestFramePermissions": ["camera", "microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
