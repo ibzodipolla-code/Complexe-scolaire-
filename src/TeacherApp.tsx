@@ -3,6 +3,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type FormEve
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, onSnapshot, orderBy, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
 import { BookOpen, Check, CheckCircle2, Download, FileSearch, Plus, ShieldAlert, Sparkles, Trash2 } from 'lucide-react';
 import AppShell, { type NavEntry } from '@/AppShell';
+import { ChapterHub, type ChapterHubPrefill } from '@/components/ChapterHub';
 import { CourseProgramPanel } from '@/components/CourseProgramPanel';
 import UserAvatar from '@/components/UserAvatar';
 import { AiVerdictBadge } from '@/components/AiVerdictBadge';
@@ -164,8 +165,9 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [loading, setLoading] = useState(true);
   const [showCourseForm, setShowCourseForm] = useState(false);
-  const [coursePrefill, setCoursePrefill] = useState<{ classIds: string[]; subject: string; title: string } | null>(null);
+  const [coursePrefill, setCoursePrefill] = useState<ChapterHubPrefill | null>(null);
   const [showPracticeForm, setShowPracticeForm] = useState(false);
+  const [practicePrefill, setPracticePrefill] = useState<ChapterHubPrefill | null>(null);
   const [showExerciseForm, setShowExerciseForm] = useState(false);
   const [showEvaluationForm, setShowEvaluationForm] = useState(false);
   const [showAnnouncementForm, setShowAnnouncementForm] = useState(false);
@@ -489,32 +491,24 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
     ),
     courses: (
       <>
-        <OpenResourcesScreen
-          title="Cours"
-          subtitle="Libre accès · chaque cours est associé uniquement aux classes sélectionnées"
-          actionLabel="Publier un cours"
-          emptyTitle="Aucun cours publié"
-          emptyIcon={<IconBookCourse size={24} />}
-          deleteTitle="Supprimer le cours"
-          deleteMessage="Suppression définitive du cours et de son fichier."
-          items={courses}
-          classes={availableClasses}
-          currentUserId={profile.id}
-          classNameOf={classNameOf}
-          onNew={() => {
-            setCoursePrefill(null);
-            setShowCourseForm(true);
-          }}
-          onDelete={deleteCourse}
-          onOpenFile={openFile}
-        />
-        <CourseProgramPanel
+        <ChapterHub
+          kind="course"
           mode="teacher"
+          title="Cours"
+          subtitle="Sélectionnez une matière pour accéder aux chapitres du programme et publier vos supports"
+          actionLabel="Publier un cours"
           classes={availableClasses}
           classSubjectsMap={classSubjectsMap}
           programs={coursePrograms}
+          resources={courses}
           defaultSubject={profile.subject}
-          userId={profile.id}
+          currentUserId={profile.id}
+          onOpenNew={(prefill) => {
+            setCoursePrefill(prefill);
+            setShowCourseForm(true);
+          }}
+          onOpenFile={openFile}
+          onDelete={deleteCourse}
           onProgramSaved={(saved) =>
             setCoursePrograms((cur) => {
               const idx = cur.findIndex((p) => p.id === saved.id);
@@ -522,29 +516,61 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
               return [...cur, saved];
             })
           }
-          onPickChapterForCourse={(clsId: string, subj: string, chapter: ProgramItem) => {
-            setCoursePrefill({ classIds: [clsId], subject: subj, title: chapter.title });
-            setShowCourseForm(true);
-          }}
+          deleteTitle="Supprimer le cours"
+          deleteMessage="Suppression définitive du cours et de son fichier."
         />
+        <details className="ch-program-details">
+          <summary>Gérer la progression du programme (ordre, remarques, chapitres traités)</summary>
+          <CourseProgramPanel
+            mode="teacher"
+            classes={availableClasses}
+            classSubjectsMap={classSubjectsMap}
+            programs={coursePrograms}
+            defaultSubject={profile.subject}
+            userId={profile.id}
+            onProgramSaved={(saved) =>
+              setCoursePrograms((cur) => {
+                const idx = cur.findIndex((p) => p.id === saved.id);
+                if (idx >= 0) return cur.map((p, i) => (i === idx ? saved : p));
+                return [...cur, saved];
+              })
+            }
+            onPickChapterForCourse={(clsId: string, subj: string, chapter: ProgramItem) => {
+              setCoursePrefill({ classIds: [clsId], subject: subj, title: chapter.title });
+              setShowCourseForm(true);
+            }}
+          />
+        </details>
       </>
     ),
     practice: (
-      <OpenResourcesScreen
+      <ChapterHub
+        kind="practice"
+        mode="teacher"
         title="Exercices"
-        subtitle="Libre accès · sans rendu obligatoire"
-        actionLabel="Publier un exercice"
-        emptyTitle="Aucun exercice en libre accès"
-        emptyIcon={<IconOpenBook size={24} />}
-        deleteTitle="Supprimer l’exercice"
-        deleteMessage="Suppression définitive de l’exercice et de son fichier."
-        items={practiceExercises}
+        subtitle="Les séries d’exercices apparaissent automatiquement par chapitre · complétez-les avec un PDF"
+        actionLabel="Ajouter une série"
         classes={availableClasses}
+        classSubjectsMap={classSubjectsMap}
+        programs={coursePrograms}
+        resources={practiceExercises}
+        defaultSubject={profile.subject}
         currentUserId={profile.id}
-        classNameOf={classNameOf}
-        onNew={() => setShowPracticeForm(true)}
-        onDelete={deletePracticeExercise}
+        onOpenNew={(prefill) => {
+          setPracticePrefill(prefill);
+          setShowPracticeForm(true);
+        }}
         onOpenFile={openFile}
+        onDelete={deletePracticeExercise}
+        onProgramSaved={(saved) =>
+          setCoursePrograms((cur) => {
+            const idx = cur.findIndex((p) => p.id === saved.id);
+            if (idx >= 0) return cur.map((p, i) => (i === idx ? saved : p));
+            return [...cur, saved];
+          })
+        }
+        deleteTitle="Supprimer la série"
+        deleteMessage="Suppression définitive de la série d’exercices et de son fichier."
       />
     ),
     students: <StudentsScreen students={students} myClasses={myClassInfos} classNameOf={classNameOf} />,
@@ -609,16 +635,20 @@ export default function TeacherApp({ profile }: { profile: Profile }) {
         <OpenResourceForm
           collectionName="practice_exercises"
           category="practice_exercises"
-          modalTitle="Publier un exercice en libre accès"
-          titlePlaceholder="Ex. Série d’entraînement — Équations"
+          modalTitle={practicePrefill?.requirePdf ? 'Compléter la série (PDF)' : 'Publier une série d’exercices'}
+          titlePlaceholder="Ex. Série d’exercices sur Équations"
           classes={availableClasses}
           teacherId={profile.id}
           defaultSubject={profile.subject ?? ''}
           subjects={subjects}
           classSubjectsMap={classSubjectsMap}
           programs={coursePrograms}
+          prefill={practicePrefill}
           allowMultiClass
-          onClose={() => setShowPracticeForm(false)}
+          onClose={() => {
+            setShowPracticeForm(false);
+            setPracticePrefill(null);
+          }}
           onCreated={(createdItems) => setPracticeExercises((current) => [...createdItems, ...current])}
         />
       )}
@@ -948,147 +978,7 @@ function StudentsScreen({
   );
 }
 
-function OpenResourcesScreen({
-  title,
-  subtitle,
-  actionLabel,
-  emptyTitle,
-  emptyIcon,
-  deleteTitle,
-  deleteMessage,
-  items,
-  classes,
-  currentUserId,
-  classNameOf,
-  onNew,
-  onDelete,
-  onOpenFile,
-}: {
-  title: string;
-  subtitle: string;
-  actionLabel: string;
-  emptyTitle: string;
-  emptyIcon: ReactNode;
-  deleteTitle: string;
-  deleteMessage: string;
-  items: (CourseItem | PracticeExercise)[];
-  classes: ClassInfo[];
-  currentUserId: string;
-  classNameOf: (id: string | null) => string;
-  onNew: () => void;
-  onDelete: (id: string) => void;
-  onOpenFile: (path: string, fileName?: string) => void;
-}) {
-  const [queryText, setQueryText] = useState('');
-  const [classFilter, setClassFilter] = useState('all');
-  const [pendingDelete, setPendingDelete] = useState<CourseItem | PracticeExercise | null>(null);
 
-  const filtered = useMemo(() => {
-    const q = queryText.trim().toLowerCase();
-    return items.filter((item) => {
-      if (classFilter !== 'all' && item.class_id !== classFilter) return false;
-      if (
-        q &&
-        !item.title.toLowerCase().includes(q) &&
-        !(item.description ?? '').toLowerCase().includes(q) &&
-        !(item.subject ?? '').toLowerCase().includes(q)
-      ) {
-        return false;
-      }
-      return true;
-    });
-  }, [items, queryText, classFilter]);
-
-  return (
-    <>
-      <PageHeader
-        title={title}
-        subtitle={subtitle}
-        action={
-          <button className="btn btn-primary" type="button" onClick={onNew}>
-            <Plus size={15} /> {actionLabel}
-          </button>
-        }
-      />
-      {items.length > 0 && (
-        <div className="toolbar">
-          <SearchBar
-            value={queryText}
-            onChange={setQueryText}
-            placeholder="Rechercher…"
-            label={`Rechercher dans ${title}`}
-          />
-          {classes.length > 1 && (
-            <select
-              className="filter-select"
-              aria-label="Filtrer par classe"
-              value={classFilter}
-              onChange={(event) => setClassFilter(event.target.value)}
-            >
-              <option value="all">Toutes les classes ({items.length})</option>
-              {classes.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} ({items.filter((i) => i.class_id === c.id).length})
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-      )}
-      {filtered.length === 0 ? (
-        <EmptyState icon={emptyIcon} title={emptyTitle} />
-      ) : (
-        <div className="cards">
-          {filtered.map((item) => (
-            <article className="card" key={item.id}>
-              <div className="card-top">
-                <MetaLine items={[classNameOf(item.class_id), item.subject, formatDate(item.created_at)]} />
-              </div>
-              <h3>{item.title}</h3>
-              {item.description && (
-                <p><LatexText text={item.description} /></p>
-              )}
-              {item.attachment_url && (
-                <div className="attach-card-media">
-                  <AttachmentPreview path={item.attachment_url} label={item.attachment_name ?? item.title} />
-                </div>
-              )}
-              <div className="card-actions">
-                {item.attachment_url ? (
-                  <button
-                    className="link"
-                    type="button"
-                    onClick={() => onOpenFile(item.attachment_url!, item.attachment_name ?? item.title)}
-                  >
-                    <BookOpen size={13} /> Lire le document
-                  </button>
-                ) : <span />}
-                {item.teacher_id === currentUserId && (
-                  <button className="btn btn-danger btn-small" type="button" onClick={() => setPendingDelete(item)}>
-                    Supprimer
-                  </button>
-                )}
-              </div>
-            </article>
-          ))}
-        </div>
-      )}
-      <ConfirmDialog
-        open={pendingDelete !== null}
-        title={deleteTitle}
-        message={deleteMessage}
-        confirmLabel="Supprimer"
-        danger
-        onConfirm={() => {
-          if (!pendingDelete) return;
-          onDelete(pendingDelete.id);
-          setPendingDelete(null);
-        }}
-        onClose={() => setPendingDelete(null)}
-      />
-    </>
-  );
-}
 
 function EvaluationsScreen({
   evaluations,
@@ -1563,7 +1453,7 @@ function OpenResourceForm({
   subjects?: Subject[];
   classSubjectsMap?: ClassSubjectsMap;
   programs?: CourseProgram[];
-  prefill?: { classIds: string[]; subject: string; title: string } | null;
+  prefill?: ChapterHubPrefill | null;
   allowMultiClass?: boolean;
   onClose: () => void;
   onCreated: (items: CourseItem[]) => void;
@@ -1621,6 +1511,10 @@ function OpenResourceForm({
     event.preventDefault();
     if (selectedClassIds.length === 0) {
       setError('Sélectionnez au moins une classe concernée.');
+      return;
+    }
+    if (prefill?.requirePdf && !file && !linkUrl.trim()) {
+      setError('Veuillez joindre le fichier PDF de la série d’exercices.');
       return;
     }
     setBusy(true);
@@ -1758,8 +1652,15 @@ function OpenResourceForm({
         <Field label="Description" hint="facultatif">
           <textarea rows={3} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Contenu ou chapitres…" />
         </Field>
-        <Field label="Fichier" hint="PDF, Word ou image">
-          <input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx" onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
+        <Field
+          label={prefill?.requirePdf ? 'Fichier PDF de la série' : 'Fichier'}
+          hint={prefill?.requirePdf ? 'obligatoire · PDF' : 'PDF, Word ou image'}
+        >
+          <input
+            type="file"
+            accept={prefill?.requirePdf ? '.pdf,application/pdf' : '.pdf,.png,.jpg,.jpeg,.webp,.doc,.docx'}
+            onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+          />
         </Field>
         <Field label="Ou lien document" hint="facultatif">
           <input value={linkUrl} onChange={(event) => setLinkUrl(event.target.value)} placeholder="https://…" />

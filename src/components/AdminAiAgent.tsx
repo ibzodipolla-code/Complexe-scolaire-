@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
+  Brain,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Eye,
   EyeOff,
   FileText,
@@ -32,6 +35,7 @@ import {
   type AdminAiThread,
   type AiChatMessage,
   type AiProposedAction,
+  type AiReasoningMode,
 } from '@/lib/adminAi';
 import { formatDate, type Announcement, type ClassInfo, type ClassSubjectsMap, type Profile, type Subject } from '@/types';
 
@@ -77,6 +81,9 @@ export default function AdminAiAgent({
   const [rightClosing, setRightClosing] = useState(false);
   const [rightTab, setRightTab] = useState<'threads' | 'docs'>('threads');
 
+  const [reasoningMode, setReasoningMode] = useState<AiReasoningMode>('medium');
+  const [thinkMenuOpen, setThinkMenuOpen] = useState(false);
+
   const [openDoc, setOpenDoc] = useState<AdminAiDocument | null>(null);
 
   const [pendingAuth, setPendingAuth] = useState<{
@@ -91,6 +98,7 @@ export default function AdminAiAgent({
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const thinkMenuRef = useRef<HTMLDivElement | null>(null);
 
   const loadHistory = useCallback(async () => {
     setLoadingHistory(true);
@@ -156,6 +164,24 @@ export default function AdminAiAgent({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [closeRightSheet, rightOpen]);
+
+  useEffect(() => {
+    if (!thinkMenuOpen) return;
+    const onPointer = (e: MouseEvent) => {
+      if (thinkMenuRef.current && !thinkMenuRef.current.contains(e.target as Node)) {
+        setThinkMenuOpen(false);
+      }
+    };
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') setThinkMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointer);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onPointer);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [thinkMenuOpen]);
 
   const schoolContext = useMemo(() => {
     const classSubjectsByName: Record<string, string[]> = {};
@@ -252,6 +278,7 @@ export default function AdminAiAgent({
       const aiRes = await callAdminAiAgent({
         messages: nextWithUser.map((m) => ({ role: m.role, content: m.content })),
         schoolContext,
+        reasoning: reasoningMode,
       });
 
       let savedDocRef: AiChatMessage['document_ref'] = null;
@@ -404,6 +431,74 @@ export default function AdminAiAgent({
 
   return (
     <div className="ai-page">
+      <div className="ai-workspace-top">
+        <div className="ai-think-wrap" ref={thinkMenuRef}>
+          <button
+            type="button"
+            className={thinkMenuOpen ? 'ai-think-trigger is-open' : reasoningMode === 'max' ? 'ai-think-trigger is-max' : 'ai-think-trigger'}
+            aria-haspopup="menu"
+            aria-expanded={thinkMenuOpen}
+            aria-label={`Think : ${reasoningMode === 'max' ? 'Max' : 'Médium'}`}
+            onClick={() => setThinkMenuOpen((v) => !v)}
+          >
+            <Brain size={14} aria-hidden="true" />
+            <span className="ai-think-label">Think</span>
+            <span className={reasoningMode === 'max' ? 'ai-think-tier is-max' : 'ai-think-tier'}>
+              {reasoningMode === 'max' ? 'Max' : 'Médium'}
+            </span>
+            <ChevronDown size={13} className="ai-think-chevron" aria-hidden="true" />
+          </button>
+
+          {thinkMenuOpen && (
+            <div className="ai-think-menu" role="menu" aria-label="Mode Think">
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={reasoningMode === 'medium'}
+                className={reasoningMode === 'medium' ? 'ai-think-option is-active' : 'ai-think-option'}
+                onClick={() => {
+                  setReasoningMode('medium');
+                  setThinkMenuOpen(false);
+                }}
+              >
+                <span className="ai-think-opt-text">
+                  <strong>Médium</strong>
+                  <small>Équilibré et rapide</small>
+                </span>
+                {reasoningMode === 'medium' && <Check size={14} aria-hidden="true" />}
+              </button>
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={reasoningMode === 'max'}
+                className={reasoningMode === 'max' ? 'ai-think-option is-active' : 'ai-think-option'}
+                onClick={() => {
+                  setReasoningMode('max');
+                  setThinkMenuOpen(false);
+                }}
+              >
+                <span className="ai-think-opt-text">
+                  <strong>Max</strong>
+                  <small>Analyse approfondie</small>
+                </span>
+                {reasoningMode === 'max' && <Check size={14} aria-hidden="true" />}
+              </button>
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          className={rightOpen ? 'ai-history-top-btn is-open' : 'ai-history-top-btn'}
+          aria-label={rightOpen ? 'Fermer l’historique et les documents' : 'Ouvrir l’historique et les documents'}
+          aria-expanded={rightOpen}
+          onClick={() => (rightOpen ? closeRightSheet() : openRightSheet())}
+        >
+          {rightOpen ? <X size={15} /> : <History size={15} />}
+          <span>{rightOpen ? 'Fermer' : 'Historique'}</span>
+        </button>
+      </div>
+
       <div className="ai-stream" role="log" aria-live="polite" aria-label="Conversation avec l’assistant IA">
         {messages.length === 0 ? (
           <div className="ai-empty-stage">

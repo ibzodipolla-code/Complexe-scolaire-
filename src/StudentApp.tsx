@@ -4,6 +4,7 @@ import { addDoc, collection, doc, getDocs, limit, onSnapshot, orderBy, query, se
 import { ArrowRight, Award, Camera, Clock, Eye, RefreshCw, Upload } from 'lucide-react';
 import AppShell, { type NavEntry } from '@/AppShell';
 import { AttachmentPreview } from '@/components/AttachmentPreview';
+import { ChapterHub } from '@/components/ChapterHub';
 import { CourseProgramPanel } from '@/components/CourseProgramPanel';
 import { LatexText } from '@/components/LatexText';
 import { Badge, EmptyState, FilterTabs, KpiStrip, MetaLine, Modal, PageHeader, SearchBar } from '@/components/ui';
@@ -414,36 +415,44 @@ export default function StudentApp({ profile }: { profile: Profile }) {
     ),
     courses: (
       <>
-        <StudentResourcesScreen
+        <ChapterHub
+          kind="course"
+          mode="student"
           title="Cours"
-          subtitle="Lecture intégrée sur la plateforme · cours et programme de votre classe"
-          searchPlaceholder="Rechercher un cours…"
-          emptyTitle="Aucun cours publié pour votre classe"
-          emptyIcon={<IconBookCourse size={24} />}
-          items={courses}
-          affiliatedSubjects={classSubjects}
-          onRead={openDocument}
+          subtitle="Choisissez une matière pour suivre les chapitres du programme et lire vos cours"
+          classes={studentClassInfo ? [studentClassInfo] : []}
+          classSubjectsMap={studentClassInfo ? { [studentClassInfo.id]: classSubjects } : {}}
+          programs={coursePrograms}
+          resources={courses}
+          currentUserId={profile.id}
+          onOpenFile={(path, fileTitle) => openDocument(path, fileTitle ?? 'Document')}
         />
         {studentClassInfo && (
-          <CourseProgramPanel
-            mode="student"
-            classes={[studentClassInfo]}
-            classSubjectsMap={{ [studentClassInfo.id]: classSubjects }}
-            programs={coursePrograms}
-            userId={profile.id}
-          />
+          <details className="ch-program-details">
+            <summary>Voir la progression détaillée du programme</summary>
+            <CourseProgramPanel
+              mode="student"
+              classes={[studentClassInfo]}
+              classSubjectsMap={{ [studentClassInfo.id]: classSubjects }}
+              programs={coursePrograms}
+              userId={profile.id}
+            />
+          </details>
         )}
       </>
     ),
     practice: (
-      <StudentResourcesScreen
+      <ChapterHub
+        kind="practice"
+        mode="student"
         title="Exercices"
-        subtitle="Lecture intégrée sur la plateforme · sans rendu obligatoire"
-        searchPlaceholder="Rechercher un exercice…"
-        emptyTitle="Aucun exercice en libre accès"
-        emptyIcon={<IconOpenBook size={24} />}
-        items={practiceExercises}
-        onRead={openDocument}
+        subtitle="Séries d’exercices classées par matière et par chapitre"
+        classes={studentClassInfo ? [studentClassInfo] : []}
+        classSubjectsMap={studentClassInfo ? { [studentClassInfo.id]: classSubjects } : {}}
+        programs={coursePrograms}
+        resources={practiceExercises}
+        currentUserId={profile.id}
+        onOpenFile={(path, fileTitle) => openDocument(path, fileTitle ?? 'Document')}
       />
     ),
     quizzes: <QuizStudentPanel profile={profile} />,
@@ -899,115 +908,7 @@ function OverviewScreen({
   );
 }
 
-function StudentResourcesScreen({
-  title,
-  subtitle,
-  searchPlaceholder,
-  emptyTitle,
-  emptyIcon,
-  items,
-  affiliatedSubjects = [],
-  onRead,
-}: {
-  title: string;
-  subtitle: string;
-  searchPlaceholder: string;
-  emptyTitle: string;
-  emptyIcon: ReactNode;
-  items: (CourseItem | PracticeExercise)[];
-  affiliatedSubjects?: string[];
-  onRead: (path: string, title: string) => void;
-}) {
-  const [queryText, setQueryText] = useState('');
-  const [subjectFilter, setSubjectFilter] = useState('all');
 
-  const subjects = useMemo(() => {
-    const list = new Set<string>(affiliatedSubjects);
-    for (const item of items) {
-      if (item.subject) list.add(item.subject);
-    }
-    return [...list].sort((a, b) => a.localeCompare(b, 'fr'));
-  }, [items, affiliatedSubjects]);
-
-  const filtered = useMemo(() => {
-    const q = queryText.trim().toLowerCase();
-    return items.filter((item) => {
-      if (subjectFilter !== 'all' && item.subject !== subjectFilter) return false;
-      if (
-        q &&
-        !item.title.toLowerCase().includes(q) &&
-        !(item.description ?? '').toLowerCase().includes(q) &&
-        !(item.subject ?? '').toLowerCase().includes(q)
-      ) {
-        return false;
-      }
-      return true;
-    });
-  }, [items, queryText, subjectFilter]);
-
-  return (
-    <>
-      <PageHeader title={title} subtitle={subtitle} />
-      {items.length > 0 && (
-        <div className="toolbar">
-          <SearchBar
-            value={queryText}
-            onChange={setQueryText}
-            placeholder={searchPlaceholder}
-            label={searchPlaceholder}
-          />
-          {subjects.length > 1 && (
-            <select
-              className="filter-select"
-              aria-label="Filtrer par matière"
-              value={subjectFilter}
-              onChange={(event) => setSubjectFilter(event.target.value)}
-            >
-              <option value="all">Toutes les matières ({items.length})</option>
-              {subjects.map((subj) => (
-                <option key={subj} value={subj}>
-                  {subj} ({items.filter((i) => i.subject === subj).length})
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-      )}
-      {filtered.length === 0 ? (
-        <EmptyState icon={emptyIcon} title={emptyTitle} />
-      ) : (
-        <div className="cards">
-          {filtered.map((item) => (
-            <article className="card" key={item.id}>
-              <div className="card-top">
-                <MetaLine items={[item.subject, formatDate(item.created_at)]} />
-              </div>
-              <h3>{item.title}</h3>
-              {item.description && <p><LatexText text={item.description} /></p>}
-              {item.attachment_url && (
-                <div className="attach-card-media">
-                  <AttachmentPreview path={item.attachment_url} label={item.attachment_name ?? item.title} />
-                </div>
-              )}
-              {item.attachment_url && (
-                <div className="card-actions">
-                  <span />
-                  <button
-                    className="btn btn-primary btn-small"
-                    type="button"
-                    onClick={() => onRead(item.attachment_url!, item.attachment_name ?? item.title)}
-                  >
-                    <Eye size={13} /> Lire le document
-                  </button>
-                </div>
-              )}
-            </article>
-          ))}
-        </div>
-      )}
-    </>
-  );
-}
 
 function ExercisesScreen({
   exercises,

@@ -38,6 +38,8 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 
 const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const DEFAULT_OPENROUTER_MODEL = 'z-ai/glm-5.3-flash';
+const ADMIN_MODEL_MEDIUM = 'openai/gpt-oss-120b';
+const ADMIN_MODEL_MAX = 'z-ai/glm-5.3-flash';
 
 const ALLOWED_DOC_MIMES = new Set([
   'application/pdf',
@@ -74,10 +76,10 @@ class OpenRouterApiError extends Error {
   }
 }
 
-function getOpenRouterConfig(): OpenRouterConfig | null {
+function getOpenRouterConfig(modelOverride?: string): OpenRouterConfig | null {
   const apiKey = process.env.OPENROUTER_API_KEY?.trim();
   if (!apiKey) return null;
-  const model = process.env.OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL;
+  const model = modelOverride?.trim() || process.env.OPENROUTER_MODEL?.trim() || DEFAULT_OPENROUTER_MODEL;
   return { apiKey, model };
 }
 
@@ -86,31 +88,31 @@ function extractOpenRouterError(err: unknown): { status: number; message: string
     if (err.status === 401 || err.status === 403) {
       return {
         status: err.status,
-        message: 'Clé API OpenRouter invalide ou refusée. Vérifiez OPENROUTER_API_KEY dans Settings > Secrets.',
+        message: 'Le service IA est temporairement indisponible. Vérifiez la configuration serveur.',
       };
     }
     if (err.status === 429) {
       return {
         status: 429,
-        message: 'Limite ou quota OpenRouter atteint temporairement. Réessayez dans quelques instants.',
+        message: 'Limite du service IA atteinte temporairement. Réessayez dans quelques instants.',
       };
     }
     if (err.status === 402) {
       return {
         status: 402,
-        message: 'Solde OpenRouter insuffisant pour exécuter GLM-5.3 Flash.',
+        message: 'Crédit IA insuffisant pour traiter cette demande.',
       };
     }
     return {
       status: err.status >= 400 && err.status < 600 ? err.status : 502,
-      message: err.message || 'Le service IA OpenRouter n’a pas pu traiter la demande. Réessayez.',
+      message: 'Le service IA n’a pas pu traiter la demande. Réessayez.',
     };
   }
   const raw = err instanceof Error ? err.message : String(err);
   if (/AbortError|timeout/i.test(raw)) {
     return {
       status: 504,
-      message: 'Délai dépassé lors de la réponse d’OpenRouter (GLM-5.3 Flash). Réessayez.',
+      message: 'Délai dépassé lors de la réponse de l’assistant IA. Réessayez.',
     };
   }
   return {
@@ -407,8 +409,8 @@ async function callOpenRouterJson(params: {
     } catch (err) {
       const shouldFallback =
         err instanceof OpenRouterApiError
-        && err.status === 400
-        && /response_format|json_schema|structured|schema/i.test(err.message);
+        && (err.status === 400 || err.status === 422)
+        && /response_format|json_schema|structured|schema|unsupported|not supported/i.test(err.message);
       if (!shouldFallback) throw err;
 
       return sendOpenRouterRequest({
@@ -953,6 +955,7 @@ const ALLOWED_DOC_CATEGORIES = new Set([
 app.post('/api/ai/admin-agent', async (req: Request, res: Response) => {
   const body = req.body as {
     role?: unknown;
+    reasoning?: unknown;
     messages?: unknown;
     schoolContext?: {
       classes?: unknown;
@@ -970,10 +973,12 @@ app.post('/api/ai/admin-agent', async (req: Request, res: Response) => {
     return;
   }
 
-  const config = getOpenRouterConfig();
+  const reasoningTier = body?.reasoning === 'max' ? 'max' : 'medium';
+  const selectedModel = reasoningTier === 'max' ? ADMIN_MODEL_MAX : ADMIN_MODEL_MEDIUM;
+  const config = getOpenRouterConfig(selectedModel);
   if (!config) {
     res.status(503).json({
-      error: 'La clé OPENROUTER_API_KEY n’est pas configurée sur le serveur (Settings > Secrets).',
+      error: 'Le service IA n’est pas encore configuré sur le serveur.',
     });
     return;
   }

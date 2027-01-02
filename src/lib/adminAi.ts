@@ -447,15 +447,19 @@ export async function deleteAdminAiDocument(docId: string): Promise<void> {
   }
 }
 
+export type AiReasoningMode = 'medium' | 'max';
+
 export async function callAdminAiAgent(params: {
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
   schoolContext: AiAgentSchoolContext;
+  reasoning?: AiReasoningMode;
 }): Promise<AiAgentServerResponse> {
   const response = await fetch('/api/ai/admin-agent', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       role: 'admin',
+      reasoning: params.reasoning === 'max' ? 'max' : 'medium',
       messages: params.messages.slice(-14),
       schoolContext: params.schoolContext,
     }),
